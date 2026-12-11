@@ -13,7 +13,7 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .share else { return [] }
         let choices = [true,false].map { desktop in
-            UIAction(title: desktop ? "Live Mac display" : "Colored canvas",
+            UIAction(title: desktop ? "Current Overlay and Canvas" : "Colored Canvas Only",
                      image: UIImage(systemName: desktop ? "display" : "square.fill"),
                      attributes: studio.ready ? [] : [.disabled]) { [weak self] _ in self?.export(desktop: desktop) }
         }
