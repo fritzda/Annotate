@@ -18,6 +18,7 @@ final class LiveVideoView: UIView {
     private var active = true
     private var presenting = false
     private var pending: LiveVideoFrame?
+    private(set) var presentedFrame: LiveVideoFrame?
     var onPresented: ((Int, Int, UInt64) -> Void)?
     var onError: (() -> Void)?
 
@@ -43,6 +44,7 @@ final class LiveVideoView: UIView {
     func stop() {
         active = false
         pending = nil
+        presentedFrame = nil
         onPresented = nil
         onError = nil
         removeFromSuperview()
@@ -85,7 +87,10 @@ final class LiveVideoView: UIView {
             Task { @MainActor [weak self] in
                 guard let self, active else { return }
                 presenting = false
-                if shown { onPresented?(width, height, signature) }
+                if shown {
+                    presentedFrame = frame
+                    onPresented?(width, height, signature)
+                }
                 presentNext()
             }
         }

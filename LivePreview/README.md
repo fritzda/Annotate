@@ -70,3 +70,7 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
 "$build_dir/CableTransportChecks" Experiments/M0/TLS/fixture.cnf
 "$build_dir/CableTransportChecks" --inventory
 ```
+
+## Signed USB result
+
+On December 11, 2026, the signed direct-cable host on the M4 (macOS 26.7.3) and signed A16 app (iPadOS 26.6.1) exchanged the selected display and real Pencil ink. The iPad presented 202 frames at 1440 × 936 before the tester drew. After the Pencil mark, it reported 580 presented frames and one stroke. The Mac reported 15 ink updates and one stroke for the same run. The dedicated cable route connected the USB-multiplexed app port to loopback-only TLS endpoints. The Mac reported neither Wi-Fi nor Ethernet on the authenticated connection. Xcode transferred the initial test invitation separately.
