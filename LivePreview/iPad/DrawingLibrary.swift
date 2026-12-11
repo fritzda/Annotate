@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PencilKit
 
@@ -127,10 +128,40 @@ actor DrawingLibrary {
         try bytes.write(to: file, options: .atomic)
     }
 
-    func load(named name: String) throws -> LibraryDrawing {
+    func rename(_ name: String, to newName: String) throws {
+        let source = try existingFile(named: name)
+        let destination = try url(for: newName)
+        if source.lastPathComponent == destination.lastPathComponent { return }
+        let manager = FileManager.default
+        if manager.fileExists(atPath: destination.path) {
+            // On a case-insensitive volume a spelling change can resolve to the same file.
+            let oldID = try manager.attributesOfItem(atPath: source.path)[.systemFileNumber] as? NSNumber
+            let newID = try manager.attributesOfItem(atPath: destination.path)[.systemFileNumber] as? NSNumber
+            guard let oldID, oldID == newID,
+                  source.lastPathComponent.caseInsensitiveCompare(destination.lastPathComponent) == .orderedSame
+            else { throw Failure.alreadyExists }
+            guard Darwin.rename(source.path, destination.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else {
+            try manager.moveItem(at: source, to: destination)
+        }
+    }
+
+    func delete(_ name: String) throws {
+        try FileManager.default.removeItem(at: existingFile(named: name))
+    }
+
+    private func existingFile(named name: String) throws -> URL {
         let file = try url(for: name)
-        let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw Failure.invalidDrawing }
+        return file
+    }
+
+    func load(named name: String) throws -> LibraryDrawing {
+        let file = try existingFile(named: name)
+        let values = try file.resourceValues(forKeys: [.fileSizeKey])
         guard let size = values.fileSize, size <= Self.maximumFileBytes else { throw Failure.tooLarge }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }

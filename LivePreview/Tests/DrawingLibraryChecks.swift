@@ -46,6 +46,23 @@ private enum DrawingLibraryChecks {
         let menuNames = try await library.names()
         precondition(Set(menuNames) == [key, "Second"])
 
+        let originalBytes = try Data(contentsOf: file)
+        let edited = "My Edited Drawing / 参考"
+        try await library.rename(key, to: edited)
+        try await rejects(.alreadyExists) { try await library.rename(edited, to: "Second") }
+        try await rejects(.invalidName) { try await library.rename(edited, to: "\n") }
+        try await library.rename("Second", to: "SECOND")
+        let renamed = try await reopened.names()
+        precondition(Set(renamed) == [edited, "SECOND"])
+        let afterRename = try await reopened.load(named: edited)
+        precondition(afterRename.vectors == board.vectors && afterRename.drawing.strokes.count == 1)
+        try await reopened.delete("SECOND")
+        let afterDelete = try await library.names()
+        precondition(afterDelete == [edited])
+        try await library.rename(edited, to: key)
+        let returnedBytes = try Data(contentsOf: file)
+        precondition(returnedBytes == originalBytes)
+
         let bytes = try Data(contentsOf: file)
         let fields = try PropertyListSerialization.propertyList(from: bytes, format: nil) as! [String: Any]
         for (field, value, reason): (String, Any, DrawingLibrary.Failure) in [
@@ -63,7 +80,7 @@ private enum DrawingLibraryChecks {
         try await reopened.save(empty, named: key, replacing: true)
         let replacement = try await library.load(named: key)
         precondition(replacement.drawing.strokes.isEmpty && replacement.vectors.isEmpty)
-        print("PASS named library round trip, PencilKit pressure and brush, native scaling, vectors, atomic replacement and invalid archives")
+        print("PASS library list, rename and delete, multiword and Unicode names, collision protection, editable ink and unchanged archive bytes")
     }
 
     static func rejects(_ expected: DrawingLibrary.Failure, _ operation: () async throws -> Void) async throws {

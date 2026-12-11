@@ -15,12 +15,13 @@ final class StudioDrawingLibrary: LiveStudioFeature {
 
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .share else { return [] }
-        let target = active
-        return [DrawingLibrarySheet.Mode.save, .restore].map { mode in
-            UIAction(title: mode.title + "…", image: UIImage(systemName: mode.symbol),
-                     attributes: target == nil ? .disabled : []) { [weak self] _ in
-                guard let self, let target else { return }
-                studio?.present(DrawingLibrarySheet(mode: mode, feature: self, target: target))
+        let entries: [(String, String, DrawingLibrarySheet.Mode)] = [
+            ("Save Drawing…", "square.and.arrow.down", .save), ("Restore Drawing…", "folder", .restore)
+        ]
+        return entries.map { title, symbol, mode in
+            UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
+                guard let self else { return }
+                studio?.present(DrawingLibrarySheet(mode: mode, feature: self, target: active))
             }
         }
     }
@@ -50,119 +51,184 @@ final class StudioDrawingLibrary: LiveStudioFeature {
 }
 
 private struct DrawingLibrarySheet: View {
-    enum Mode {
-        case save, restore
-        var title: String { self == .save ? "Save Drawing" : "Restore Drawing" }
-        var symbol: String { self == .save ? "square.and.arrow.down" : "folder" }
-    }
-
+    enum Mode { case save, restore }
+    private enum Field: Hashable { case newName, rename }
     private enum Confirmation: Identifiable {
-        case overwrite(String)
-        case restore(String, LibraryDrawing)
-        var id: Int {
-            switch self { case .overwrite: 0; case .restore: 1 }
+        case overwrite(String), restore(String, LibraryDrawing), delete([String])
+
+        var id: String {
+            switch self {
+            case .overwrite(let name): "overwrite-" + name
+            case .restore(let name, _): "restore-" + name
+            case .delete(let names): "delete-" + names.joined(separator: "\n")
+            }
         }
     }
 
     let mode: Mode
     let feature: StudioDrawingLibrary
-    let target: LibraryDisplayTarget
+    let target: LibraryDisplayTarget?
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Field?
+    @State private var names = [String]()
     @State private var name = ""
-    @FocusState private var nameFocused: Bool
-    @State private var names: [String]?
+    @State private var editing: String?
+    @State private var revisedName = ""
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var confirmation: Confirmation?
 
     var body: some View {
         NavigationStack {
-            Form {
+            List {
                 if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
-                if mode == .save {
-                    TextField("Drawing name", text: $name)
-                        .focused($nameFocused)
-                        .submitLabel(.done)
-                        .accessibilityIdentifier("libraryDrawingName")
-                } else if let names {
-                    if names.isEmpty {
-                        Text("No saved drawings").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(names, id: \.self) { name in Button(name) { load(name) } }
+                if target != nil {
+                    Section("Save current drawing") {
+                        TextField("Drawing name", text: $name)
+                            .focused($focused, equals: .newName)
+                            .accessibilityIdentifier("libraryDrawingName")
+                            .submitLabel(.done)
+                            .onSubmit { save(name) }
+                        Button("Save") { save(name) }.disabled(isBlank(name))
+                    }
+                }
+                Section("Saved drawings") {
+                    if names.isEmpty && !busy { Text("No saved drawings").foregroundStyle(.secondary) }
+                    ForEach(names, id: \.self) { saved in
+                        if editing == saved {
+                            VStack(alignment: .leading) {
+                                TextField("Drawing name", text: $revisedName)
+                                    .focused($focused, equals: .rename)
+                                    .accessibilityLabel("New drawing name")
+                                    .submitLabel(.done)
+                                    .onSubmit { rename(saved) }
+                                HStack {
+                                    Button("Cancel") { editing = nil; focused = nil }
+                                    Button("Rename") { rename(saved) }.disabled(isBlank(revisedName))
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        } else {
+                            HStack {
+                                Button { if target != nil { load(saved) } else { beginRename(saved) } } label: {
+                                    Text(saved).fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Menu {
+                                    if target != nil {
+                                        Button("Restore", systemImage: "arrow.uturn.backward") { load(saved) }
+                                        Button("Replace with Current Drawing", systemImage: "square.and.arrow.down") {
+                                            confirmation = .overwrite(saved)
+                                        }
+                                    }
+                                    Button("Rename", systemImage: "pencil") { beginRename(saved) }
+                                    Button("Delete", systemImage: "trash", role: .destructive) { confirmation = .delete([saved]) }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44)
+                                }
+                                .accessibilityLabel("Actions for \(saved)")
+                            }
+                        }
+                    }
+                    .onDelete { indices in
+                        let selected = indices.compactMap { names.indices.contains($0) ? names[$0] : nil }
+                        if !selected.isEmpty { confirmation = .delete(selected) }
                     }
                 }
                 if busy { ProgressView() }
             }
             .disabled(busy)
-            .navigationTitle(mode.title)
+            .navigationTitle("Drawing Library")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
-                if mode == .save {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save(name, replacing: false) }
-                            .disabled(busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
+                ToolbarItem(placement: .topBarLeading) { EditButton().disabled(busy || names.isEmpty) }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) }
             }
         }
         .interactiveDismissDisabled(busy)
         .task {
-            if mode == .save {
-                nameFocused = true
-                return
-            }
-            busy = true
-            defer { busy = false }
             do { names = try await DrawingLibrary.shared.names() }
             catch { errorMessage = error.localizedDescription }
+            if mode == .save, target != nil, !Task.isCancelled { focused = .newName }
         }
         .alert(item: $confirmation) { choice in
             switch choice {
             case .overwrite(let name):
-                Alert(title: Text("Replace saved drawing?"), message: Text("Replace “\(name)” in your library."),
+                Alert(title: Text("Replace saved drawing?"), message: Text(name),
                       primaryButton: .destructive(Text("Replace")) { save(name, replacing: true) }, secondaryButton: .cancel())
-            case let .restore(name, saved):
-                Alert(title: Text("Replace this display’s annotations?"), message: Text("Restore “\(name)” on this display."),
-                      primaryButton: .destructive(Text("Restore")) { apply(saved, named: name, replacing: true) },
+            case let .restore(name, drawing):
+                Alert(title: Text("Replace this display’s annotations?"), message: Text(name),
+                      primaryButton: .destructive(Text("Restore")) { apply(drawing, named: name, replacing: true) },
                       secondaryButton: .cancel())
+            case .delete(let names):
+                Alert(title: Text(names.count == 1 ? "Delete “\(names[0])”?" : "Delete \(names.count) saved drawings?"),
+                      message: Text("This removes the saved copy from your iPad drawing library."),
+                      primaryButton: .destructive(Text("Delete")) { remove(names) }, secondaryButton: .cancel())
             }
         }
     }
 
-    private func save(_ name: String, replacing: Bool) {
+    private func isBlank(_ value: String) -> Bool { value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
         errorMessage = nil
         Task {
-            defer { busy = false }
+            do { try await operation() }
+            catch { errorMessage = error.localizedDescription }
+            do { names = try await DrawingLibrary.shared.names() }
+            catch { errorMessage = error.localizedDescription }
+            busy = false
+        }
+    }
+
+    private func save(_ title: String, replacing: Bool = false) {
+        guard let target, !isBlank(title) else { return }
+        focused = nil
+        run {
             do {
-                let board = try feature.snapshot(on: target)
-                try await DrawingLibrary.shared.save(board, named: name, replacing: replacing)
-                dismiss()
-            } catch DrawingLibrary.Failure.alreadyExists {
-                confirmation = .overwrite(name)
-            } catch { errorMessage = error.localizedDescription }
+                try await DrawingLibrary.shared.save(feature.snapshot(on: target), named: title, replacing: replacing)
+                name = ""
+            } catch DrawingLibrary.Failure.alreadyExists { confirmation = .overwrite(title) }
+        }
+    }
+
+    private func beginRename(_ saved: String) {
+        revisedName = saved
+        editing = saved
+        focused = .rename
+    }
+
+    private func rename(_ old: String) {
+        guard !isBlank(revisedName) else { return }
+        let new = revisedName
+        run {
+            try await DrawingLibrary.shared.rename(old, to: new)
+            editing = nil
+            focused = nil
+        }
+    }
+
+    private func remove(_ selected: [String]) {
+        run {
+            for saved in selected { try await DrawingLibrary.shared.delete(saved) }
+            editing = nil
+            focused = nil
         }
     }
 
     private func load(_ name: String) {
-        guard !busy else { return }
-        busy = true
-        errorMessage = nil
-        Task {
-            defer { busy = false }
-            do { apply(try await DrawingLibrary.shared.load(named: name), named: name, replacing: false) }
-            catch { errorMessage = error.localizedDescription }
-        }
+        run { apply(try await DrawingLibrary.shared.load(named: name), named: name, replacing: false) }
     }
 
-    private func apply(_ drawing: LibraryDrawing, named name: String, replacing: Bool) {
+    private func apply(_ saved: LibraryDrawing, named name: String, replacing: Bool) {
+        guard let target else { return }
         do {
-            try feature.restore(drawing, on: target, replacing: replacing)
+            try feature.restore(saved, on: target, replacing: replacing)
             dismiss()
-        } catch LibraryDisplayTarget.Failure.confirmationRequired {
-            confirmation = .restore(name, drawing)
-        } catch { errorMessage = error.localizedDescription }
+        } catch LibraryDisplayTarget.Failure.confirmationRequired { confirmation = .restore(name, saved) }
+        catch { errorMessage = error.localizedDescription }
     }
 }
