@@ -48,5 +48,5 @@ final class LiveStudioMac {
 
 @MainActor
 enum LiveStudioMacFeatures {
-    static let types: [any LiveStudioMacFeature.Type] = []
+    static let types: [any LiveStudioMacFeature.Type] = [StudioMacClear.self]
 }
