@@ -20,12 +20,17 @@ final class StudioInkPalettes: LiveStudioFeature {
         var edits: [String: UInt32] = [:]
     }
     private unowned let studio: LiveStudioPad
-    private let preference = StudioPreference("inkPalette", default: Selection())
+    private let preference: StudioPreference<Selection>
     private var selection: Selection
-    private var buttons: [UIButton] = []
+    private var buttons: [InkSwatchButton] = []
 
-    init(studio: LiveStudioPad) {
+    convenience init(studio: LiveStudioPad) {
+        self.init(studio: studio, defaults: .standard)
+    }
+
+    init(studio: LiveStudioPad, defaults: UserDefaults) {
         self.studio = studio
+        preference = StudioPreference("inkPalette", default: Selection(), defaults: defaults)
         selection = preference.value
         if !Self.presets.indices.contains(selection.palette) { selection.palette = 0 }
         if !(0..<5).contains(selection.slot) { selection.slot = 0 }
@@ -38,30 +43,39 @@ final class StudioInkPalettes: LiveStudioFeature {
     }
     func toolbarButtons() -> [UIButton] {
         buttons = (0..<5).map { index in
-            let b = UIButton(type: .system)
-            b.addAction(UIAction { [weak self] _ in self?.select(slot: index) }, for: .touchUpInside)
-            return b
+            let button = InkSwatchButton(type: .custom)
+            button.accessibilityLabel = "Ink color \(index + 1)"
+            button.addAction(UIAction { [weak self] _ in self?.select(slot: index) }, for: .touchUpInside)
+            return button
         }
-        refresh()
+        updateButtons()
         return buttons
     }
     private func select(slot: Int) {
         selection.slot = slot
         preference.value = selection
+        updateButtons()
         studio.setInkColor(swatch(slot))
     }
     private func preset(_ index: Int) {
         selection.palette = index
         select(slot: selection.slot)
     }
-    func refresh() {
-        for (i,b) in buttons.enumerated() {
-            let image = UIImage(systemName: i == selection.slot ? "checkmark.circle.fill" : "circle.fill")
-            b.setImage(image, for: .normal)
-            b.tintColor = swatch(i)
-            b.accessibilityLabel = "Ink color " + String(i + 1)
-            b.accessibilityTraits = i == selection.slot ? [.button,.selected] : .button
+    private func updateButtons() {
+        for (index, button) in buttons.enumerated() {
+            button.ink = swatch(index)
+            button.isSelected = index == selection.slot
+            button.accessibilityTraits = button.isSelected ? [.button, .selected] : .button
+            button.accessibilityValue = button.ink.accessibilityName
+            button.setNeedsDisplay()
         }
+    }
+
+    func setSelectedColor(_ color: UIColor) {
+        let components = CanvasInk.color(color)
+        let rgb = components.prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
+        selection.edits["\(selection.palette).\(selection.slot)"] = rgb
+        select(slot: selection.slot)
     }
     func paletteMenu() -> UIMenu {
         let presets = Self.presets.enumerated().map { index, preset in
@@ -72,15 +86,42 @@ final class StudioInkPalettes: LiveStudioFeature {
             let slot = selection.slot, palette = selection.palette
             studio.present(SwatchEditor(initial: Color(uiColor: swatch(slot))) { [weak self] color in
                 guard let self, selection.slot == slot, selection.palette == palette else { return }
-                let components = CanvasInk.color(UIColor(color))
-                let rgb = components.prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
-                selection.edits[String(palette) + "." + String(slot)] = rgb
-                select(slot: slot)
+                setSelectedColor(UIColor(color))
             })
         }
         return UIMenu(title: "Ink palette", image: UIImage(systemName: "paintpalette"), children: presets + [edit])
     }
     func items(in section: StudioMenuSection) -> [UIMenuElement] { section == .ink ? [paletteMenu()] : [] }
+}
+
+@MainActor
+private final class InkSwatchButton: UIButton {
+    var ink = UIColor.clear
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
+            (button: InkSwatchButton, _) in button.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        let disc = CGRect(x: bounds.midX - 9, y: bounds.midY - 9, width: 18, height: 18)
+        let swatch = UIBezierPath(ovalIn: disc)
+        ink.setFill()
+        swatch.fill()
+        UIColor.label.setStroke()
+        swatch.lineWidth = 1
+        swatch.stroke()
+        if isSelected {
+            let ring = UIBezierPath(ovalIn: disc.insetBy(dx: -4, dy: -4))
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+    }
 }
 
 private struct SwatchEditor: View {
