@@ -21,8 +21,11 @@ def main():
     app_info = plistlib.loads((args.ipad_app / "Info.plist").read_bytes())
     if app_info.get("CFBundleExecutable") != "LivePencil":
         sys.exit("Select the signed LivePencil.app built for this iPad.")
-    host_id = plistlib.loads((args.host / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"]
-    invitation = Path.home() / "Library/Containers" / host_id / "Data/Library/Caches/AnnotateLive/invitation.json"
+    host_info = plistlib.loads((args.host / "Contents/Info.plist").read_bytes())
+    host_id = host_info["CFBundleIdentifier"]
+    cache = Path.home() / "Library/Caches" if host_info.get("AnnotateDirectCableHost") else (
+        Path.home() / "Library/Containers" / host_id / "Data/Library/Caches")
+    invitation = cache / "AnnotateLive/invitation.json"
     if not invitation.is_file():
         sys.exit("Choose a display and click Share with iPad in the Mac app.")
     metadata = invitation.lstat()
@@ -30,7 +33,7 @@ def main():
         sys.exit("The invitation must be the Mac app’s private session file.")
     envelope = json.loads(invitation.read_text())
     uuid.UUID(envelope["runID"])
-    if not isinstance(envelope.get("invitation"), str) or not envelope["invitation"].startswith(("M0TLS1|", "LIVEP2P1|")):
+    if not isinstance(envelope.get("invitation"), str) or not envelope["invitation"].startswith(("M0TLS1|", "LIVEP2P1|", "LIVEUSB1|")):
         sys.exit("Invalid Annotate Live invitation.")
 
     with tempfile.TemporaryDirectory() as directory:
@@ -56,7 +59,8 @@ def main():
         ctl(["copy", "to", *common, "--domain-type", "appDataContainer", "--domain-identifier", bundle,
              "--source", str(invitation), "--destination", "tmp/live-invitation.json"])
         ctl(["process", "launch", *common, "--terminate-existing", bundle])
-        print("Opened Annotate Live on the paired iPad. The media connection uses local Wi-Fi.")
+        route = "USB cable" if envelope["invitation"].startswith("LIVEUSB1|") else "Wi-Fi"
+        print(f"Opened Annotate Live on the paired iPad with a {route} invitation.")
 
 
 if __name__ == "__main__":

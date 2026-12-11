@@ -3,10 +3,12 @@ import Foundation
 import Network
 
 struct ProbeInvitation {
-    enum Destination {
+    enum Destination: Equatable {
         case address(IPv4Address)
         case bonjour(UUID)
+        case cable(UUID)
     }
+    static let cablePort: NWEndpoint.Port = 52570
     let destination: Destination
     let port: NWEndpoint.Port
     let pin: Data
@@ -28,6 +30,11 @@ struct ProbeInvitation {
         return false
     }
 
+    var usesCable: Bool {
+        if case .cable = destination { return true }
+        return false
+    }
+
     var endpoint: NWEndpoint {
         switch destination {
         case .address(let address):
@@ -35,6 +42,8 @@ struct ProbeInvitation {
         case .bonjour(let instance):
             .service(name: instance.uuidString.lowercased(), type: FixtureTLS.liveServiceType,
                      domain: "local.", interface: nil)
+        case .cable:
+            .hostPort(host: .ipv4(.loopback), port: Self.cablePort)
         }
     }
 
@@ -54,6 +63,7 @@ struct ProbeInvitation {
         switch destination {
         case .address(let address): route = ["M0TLS1", address.rawValue.map(String.init).joined(separator: ".")]
         case .bonjour(let name): route = ["LIVEP2P1", name.uuidString.lowercased()]
+        case .cable(let id): route = ["LIVEUSB1", id.uuidString.lowercased()]
         }
         return (route + [String(port.rawValue), pin.base64EncodedString(), token.base64EncodedString()]).joined(separator: "|")
     }
@@ -73,6 +83,10 @@ struct ProbeInvitation {
         case "LIVEP2P1":
             guard let id = UUID(uuidString: fields[1]), id.uuidString.lowercased() == fields[1] else { break }
             return Self(destination: .bonjour(id), port: port, pin: pin, token: token)
+        case "LIVEUSB1":
+            guard port == cablePort, let id = UUID(uuidString: fields[1]),
+                  id.uuidString.lowercased() == fields[1] else { break }
+            return Self(destination: .cable(id), port: port, pin: pin, token: token)
         default: break
         }
         throw ProbeFailure("Enter the complete private invitation from the Mac.")
@@ -202,6 +216,7 @@ final class ChallengePeer {
     }
 
     func start() {
+        guard !completed else { return }
         connection.pathUpdateHandler = { [self] path in
             MainActor.assumeIsolated {
                 guard !completed else { return }

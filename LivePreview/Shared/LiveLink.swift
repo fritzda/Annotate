@@ -13,6 +13,7 @@ final class LiveLink {
 
     private let connection: NWConnection
     private let role: ChallengePeer.Role
+    private var releaseTransport: (() -> Void)?
     private var reading = false
     private var closed = false
     private var sending = false
@@ -34,9 +35,36 @@ final class LiveLink {
     @discardableResult
     static func connect(invitation: ProbeInvitation, onReady: @escaping (LiveLink) -> Void,
                         onError: @escaping (String) -> Void) -> ChallengePeer {
-        let peer = ChallengePeer.tablet(invitation, interface: invitation.usesBonjour ? nil : .wifi) { result in
-            if case .failure(let error) = result { onError(error.description) }
+        let interface: NWInterface.InterfaceType? = invitation.usesCable ? .loopback : (invitation.usesBonjour ? nil : .wifi)
+#if os(iOS)
+        let lease = invitation.usesCable ? UUID() : nil
+#endif
+        let peer = ChallengePeer.tablet(invitation, interface: interface) { result in
+            if case .failure(let error) = result {
+#if os(iOS)
+                if let lease { LivePadCableTransport.shared.release(lease: lease) }
+#endif
+                onError(error.description)
+            }
         }
+#if os(iOS)
+        if case .cable(let id) = invitation.destination, let lease {
+            LivePadCableTransport.shared.prepare(sessionID: id, lease: lease) { [weak peer] result in
+                guard let peer else { return }
+                switch result {
+                case .success:
+                    start(peer) { link in
+                        link.releaseTransport = { LivePadCableTransport.shared.release(lease: lease) }
+                        onReady(link)
+                    }
+                case .failure(let error):
+                    LivePadCableTransport.shared.release(lease: lease)
+                    onError(String(describing: error))
+                }
+            }
+            return peer
+        }
+#endif
         return start(peer, onReady: onReady)
     }
 
@@ -227,6 +255,8 @@ final class LiveLink {
         receiveBuffer = Data()
         connection.stateUpdateHandler = nil
         connection.cancel()
+        releaseTransport?()
+        releaseTransport = nil
         onMessage = nil
         onResumeInvitation = nil
         onRemoteStop = nil
