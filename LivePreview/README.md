@@ -6,6 +6,8 @@ The Mac shares one selected display with a paired iPad over local Wi-Fi. Draw di
 
 On December 11, 2026, an M4 Mac running macOS 26.7.3 streamed its selected display to an A16 iPad running iPadOS 26.6.1 over **Local Wi-Fi**. The iPad presented changing video at 1440 × 936. The tester drew a circle and a star with a finger and used Apple Pencil to annotate bullet points. The iPad counted four Pencil contacts and two finger contacts. The Mac received 49 drawing updates, and both devices reported six strokes. The tester then erased the drawing. Both devices returned to zero strokes while video continued.
 
+A second signed run tested switching iPad apps with one Pencil stroke on the canvas. The iPad spent 15 seconds in another app. After both endpoints reported paused, the Mac’s frame count held at 70 and its stroke count held at one. The same iPad app returned to the foreground without a relaunch or another USB invitation. A fresh displayed frame and the original stroke were verified within 2.2 seconds of returning. The tester continued drawing and both devices reached five strokes. The 2.2 seconds includes device-status polling.
+
 ## Start a device test
 
 1. Build the Mac host with `sh LivePreview/build-mac.sh <scratch-directory>`. Use `LIVE_SIGN_IDENTITY` to select your Apple Development signer. Install the signed host in a stable location and grant it Screen Recording access.
@@ -16,7 +18,9 @@ On December 11, 2026, an M4 Mac running macOS 26.7.3 streamed its selected displ
 python3 LivePreview/connect-ipad.py "/path/to/LivePencil.app"
 ```
 
-The cable delivers a single-use private invitation to the signed iPad app. Before sending frames, the peers verify the Mac certificate pin and prove possession of the invitation secret on that TLS 1.3 connection. Media and ink remain in memory. The endpoints write aggregate activity counters for verifying a device run. Starting another session requires a fresh invitation.
+The cable delivers a single-use private invitation to the signed iPad app. Before sending frames, the peers verify the Mac certificate pin and prove possession of the invitation secret on that TLS 1.3 connection. Media, ink and the credential for returning to an active session stay in memory. The endpoints write aggregate activity counters for verifying a device run.
+
+When you switch iPad apps, the Mac pauses its video and keeps the drawing visible. Return to **Annotate Live** within 60 seconds to continue on the same display. The iPad hides the preview in the app switcher and shows a fresh frame after reconnecting. Choosing **Stop Sharing** or letting the 60-second window expire ends the session. Start another from the Mac and deliver its fresh invitation over USB. [UIKit background behavior](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background)
 
 **Nearby Wi-Fi** advertises a new Bonjour service for each session. The cable invitation identifies the service to resolve, and Network.framework can select a nearby peer-to-peer link. Local tests verified service registration, resolution and authenticated delivery. The signed-device result above used the direct LAN route. [Apple’s networking technote](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api)
 
@@ -28,7 +32,7 @@ The wire format for this signed test carries H.264 frames to the iPad and bounde
 
 ## Run the transport checks on a Mac
 
-From the repository root, compile and run the localhost fixture. It exercises Bonjour registration and resolution, certificate and invitation checks, two-way delivery, frame size limits, idle heartbeats and disconnection.
+From the repository root, compile and run the localhost fixture. It exercises Bonjour registration and resolution, certificate and invitation checks, two-way delivery, frame size limits, idle heartbeats, reconnection and revocation.
 
 ```sh
 build_dir=$(mktemp -d)
@@ -38,4 +42,5 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
     Experiments/M0/TLS/Device/Challenge.swift Experiments/M0/TLS/Device/FixtureTLS.swift \
     -o "$build_dir/LinkLoopback"
 "$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf
+"$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf --expiry
 ```

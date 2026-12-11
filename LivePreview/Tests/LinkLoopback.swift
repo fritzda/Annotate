@@ -180,10 +180,122 @@ private final class LinkLoopback {
             link.onClose = { _ in
                 guard started.duration(to: .now) >= .seconds(10) else { fail("Premature watchdog close") }
                 print("PASS a silent authenticated peer triggered the disconnect callback")
-                exit(EXIT_SUCCESS)
+                do { try self.checkResume() } catch { fail(String(describing: error)) }
             }
             link.startReading()
         } onError: { fail($0) }
+    }
+
+    func checkResume() throws {
+        listener?.stop()
+        let instance = UUID()
+        let nw = try FixtureTLS.peerToPeerListener(identity: fixture.identity, instance: instance, interface: .loopback)
+        let server = try LiveListener(listener: nw, destination: .bonjour(instance), pin: fixture.pin)
+        listener = server
+        var initial: ProbeInvitation?
+        var previous: ProbeInvitation?
+        var current: ProbeInvitation?
+        var connections = 0
+        var phase = 0
+        var finalInk = [Data]()
+        func denied(_ ticket: ProbeInvitation, then: @escaping () -> Void) {
+            // Use the listener's bound loopback port so a revoked Bonjour record does not wait on DNS.
+            let target = ProbeInvitation(address: .loopback, port: ticket.port, pin: ticket.pin, token: ticket.token)
+            challenge = connect(target, onReady: { _ in fail("An unavailable or spent invitation was accepted") },
+                                onError: { _ in then() })
+        }
+        func join(_ invitation: ProbeInvitation) {
+            challenge = connect(invitation, onReady: { [self] link in
+                tablet = link
+                link.onResumeInvitation = { ticket in
+                    guard ticket.pin == invitation.pin, ticket.port == invitation.port,
+                          ticket.endpoint == invitation.endpoint, ticket.token != invitation.token else {
+                        fail("The resumed credential changed endpoint or reused its token")
+                    }
+                    current = ticket
+                    if phase == 0 {
+                        previous = ticket
+                        denied(ticket) {
+                            link.sendLatest(type: 2, data: Data([0x11]))
+                            link.sendLatest(type: 2, data: Data([0x22]))
+                            link.sendLatest(type: 2, data: Data([0x33]))
+                            link.end(.pause)
+                        }
+                    } else if phase == 1 {
+                        guard previous?.token != ticket.token else { fail("Resume ticket was not rotated") }
+                        link.end(.pause)
+                    } else {
+                        link.end(.stop)
+                    }
+                }
+                link.startReading()
+            }, onError: { fail("Authorized resume failed: " + $0) })
+        }
+        server.start { invitation in
+            guard initial == nil else { fail("A second cable invitation was issued") }
+            initial = invitation
+            join(invitation)
+        } onReady: { [self] link in
+            connections += 1
+            mac = link
+            link.onMessage = { type, data in
+                if type == 2 { finalInk.append(data); return }
+                guard data.isEmpty, let initial, let current, let previous else { fail("Missing resume credentials") }
+                if type == LiveLink.EndControl.pause.rawValue {
+                    guard finalInk == [Data([0x11]), Data([0x33])] else { fail("Pause lost the committed ink") }
+                    guard server.beginResumeWindow(), server.beginResumeWindow() else { fail("No resume window") }
+                    phase += 1
+                    denied(phase == 1 ? initial : previous) { join(current) }
+                } else if type == LiveLink.EndControl.stop.rawValue, phase == 2 {
+                    DispatchQueue.main.async {
+                        guard connections == 3, !server.beginResumeWindow() else { fail("Stop left a live resume lease") }
+                        denied(current) {
+                            print("PASS pause, repeated authenticated resume, active-peer rejection, ticket rotation, replay rejection and stop revocation")
+                            exit(EXIT_SUCCESS)
+                        }
+                    }
+                } else { fail("Unexpected end control") }
+            }
+            link.startReading()
+        } onError: { fail($0) }
+    }
+
+    func checkExpiry() throws {
+        let instance = UUID()
+        let socket = try FixtureTLS.peerToPeerListener(identity: fixture.identity, instance: instance, interface: .loopback)
+        let server = try LiveListener(listener: socket, destination: .bonjour(instance), pin: fixture.pin)
+        listener = server
+        var started: ContinuousClock.Instant?
+        var ticket: ProbeInvitation?
+        server.start { [self] invitation in
+            challenge = connect(invitation, onReady: { [self] link in
+                tablet = link
+                link.onResumeInvitation = { invitation in
+                    ticket = invitation
+                    link.end(.pause)
+                }
+                link.startReading()
+            }, onError: { fail($0) })
+        } onReady: { [self] link in
+            mac = link
+            link.onMessage = { type, _ in
+                guard type == LiveLink.EndControl.pause.rawValue, server.beginResumeWindow() else { fail("Pause failed") }
+                started = .now
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                    guard server.beginResumeWindow() else { fail("Resume window expired early") }
+                }
+            }
+            link.startReading()
+        } onError: { [self] reason in
+            guard let started, let ticket, started.duration(to: .now) >= .seconds(59), !server.beginResumeWindow() else {
+                fail("Unexpected or early resume expiry: " + reason)
+            }
+            let expired = ProbeInvitation(address: .loopback, port: ticket.port, pin: ticket.pin, token: ticket.token)
+            challenge = connect(expired, onReady: { _ in fail("Expired ticket was accepted") }, onError: { _ in
+                print("PASS the 60-second resume deadline survived a duplicate pause and revoked the ticket")
+                exit(EXIT_SUCCESS)
+            })
+        }
     }
 }
 
@@ -195,11 +307,19 @@ private func fail(_ detail: String) -> Never {
 @main
 private enum RunLinkLoopback {
     @MainActor static func main() {
-        guard CommandLine.arguments.count == 2 else { fail("Pass the fixture configuration path") }
+        let args = CommandLine.arguments
+        guard args.count == 2 || (args.count == 3 && ["--resume", "--expiry"].contains(args[2])) else {
+            fail("Pass the fixture configuration path and optionally --resume or --expiry")
+        }
         do {
             let test = try LinkLoopback(config: CommandLine.arguments[1])
-            DispatchQueue.global().asyncAfter(deadline: .now() + 40) { fail("Loopback test timed out") }
-            try test.run()
+            let mode = args.dropFirst(2).first
+            DispatchQueue.global().asyncAfter(deadline: .now() + (mode == "--expiry" ? 80 : 60)) { fail("Loopback test timed out") }
+            switch mode {
+            case "--resume": try test.checkResume()
+            case "--expiry": try test.checkExpiry()
+            default: try test.run()
+            }
             withExtendedLifetime(test) { dispatchMain() }
         } catch { fail(String(describing: error)) }
     }

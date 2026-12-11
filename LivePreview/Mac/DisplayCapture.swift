@@ -74,7 +74,7 @@ final class LiveDisplayCapture {
     func start(displayID: CGDirectDisplayID, onFrame: @escaping @Sendable (Data) -> Void,
                onFailure: @escaping @Sendable (String) -> Void,
                onPhase: (@Sendable (LiveCapturePhase) -> Void)? = nil) async throws {
-        guard ticket == nil else { throw CaptureFailure("A display preview is already starting or running.") }
+        guard ticket == nil, active == nil else { throw CaptureFailure("A display preview is already starting or running.") }
         let request = UUID()
         ticket = request
         do {
@@ -145,11 +145,16 @@ final class LiveDisplayCapture {
         }
     }
 
-    func stop() async {
+    /// Fence callbacks and new encoder work immediately, including a pending content lookup.
+    func revoke() {
         ticket = nil
+        active?.output.revoke()
+    }
+
+    func stop() async {
+        revoke()
         guard let active else { return }
         self.active = nil
-        active.output.revoke()
         try? await active.stream.stopCapture()
         await active.output.finish()
     }

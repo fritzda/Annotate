@@ -63,6 +63,8 @@ final class LivePadStatus {
         var reason: String?
         var phase = "authenticating"
         var authenticated = false
+        var pauseCount = 0
+        var resumeCount = 0
         var challenge: ChallengeDiagnostics?
         var receivedFrames = 0
         var decodedFrames = 0

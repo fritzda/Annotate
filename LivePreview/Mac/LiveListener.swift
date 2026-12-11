@@ -5,16 +5,19 @@ import Security
 @MainActor
 final class LiveListener {
     var onDiagnostic: ((String) -> Void)?
-    private enum Phase { case idle, starting, offered, authenticating, connected, stopped }
+    private enum Phase { case idle, starting, offered, initialHandshake, connected, paused, resumeHandshake, stopped }
     private let listener: NWListener
     private let destination: ProbeInvitation.Destination
     private let pin: Data
     private var phase = Phase.idle
     private var listenerReady = false
     private var registered = false
-    private var token: Data?
+    private var credential: ProbeInvitation?
     private var challenge: ChallengePeer?
-    private weak var link: LiveLink?
+    private var attempt: UUID?
+    private var link: LiveLink?
+    private var resumeDeadline: ContinuousClock.Instant?
+    private var expiryTask: Task<Void, Never>?
     private var onInvitation: ((ProbeInvitation) -> Void)?
     private var onReady: ((LiveLink) -> Void)?
     private var onError: ((String) -> Void)?
@@ -67,14 +70,16 @@ final class LiveListener {
         }
         listener.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
-                guard let self, self.phase == .starting || self.phase == .offered else { return }
+                guard let self, self.phase != .stopped else { return }
                 switch state {
                 case .ready where self.phase == .starting:
                     self.listenerReady = true
                     self.onDiagnostic?("Listener ready")
                     self.offerIfReady()
                 case .waiting(let error):
-                    if case .bonjour = self.destination {
+                    if self.phase != .starting && self.phase != .offered {
+                        self.onDiagnostic?("Waiting for the local network (\(error)).")
+                    } else if case .bonjour = self.destination {
                         self.onDiagnostic?("Waiting to register the local Bonjour service (\(error)).")
                     } else { self.fail("The Mac could not listen on the selected interface (\(error)).") }
                 case .failed(let error): self.fail("The local listener failed (\(error)).")
@@ -100,41 +105,109 @@ final class LiveListener {
         guard phase == .starting, listenerReady else { return }
         if case .bonjour = destination, !registered { return }
         guard let port = listener.port else { fail("The listener has no bound port."); return }
-        let token = ProbeInvitation.randomBytes()
-        self.token = token
+        let invitation = nextInvitation(port: port)
+        credential = invitation
         phase = .offered
         let deliver = onInvitation
         onInvitation = nil
-        deliver?(ProbeInvitation(destination: destination, port: port, pin: pin, token: token))
+        deliver?(invitation)
+    }
+
+    private func nextInvitation(port: NWEndpoint.Port) -> ProbeInvitation {
+        ProbeInvitation(destination: destination, port: port, pin: pin, token: ProbeInvitation.randomBytes())
+    }
+
+    /// Only the owner of the active, locally authorized sharing session opens this window.
+    @discardableResult
+    func beginResumeWindow() -> Bool {
+        if phase == .paused || phase == .resumeHandshake { return windowIsOpen() }
+        guard phase == .connected, credential != nil else { return false }
+        phase = .paused
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        resumeDeadline = deadline
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, self.resumeDeadline == deadline else { return }
+            self.fail("The iPad did not return within 60 seconds. Sharing stopped.")
+        }
+        let previous = link
+        link = nil
+        previous?.onClose = nil
+        previous?.onMessage = nil
+        previous?.stop()
+        return true
+    }
+
+    private func windowIsOpen() -> Bool {
+        guard let resumeDeadline else { return false }
+        guard ContinuousClock.now < resumeDeadline else {
+            fail("The iPad did not return within 60 seconds. Sharing stopped.")
+            return false
+        }
+        return true
     }
 
     private func accept(_ connection: NWConnection) {
-        guard phase == .offered, let token else { connection.cancel(); return }
-        phase = .authenticating
-        self.token = nil
-        listener.cancel()
-        onDiagnostic?("Received a connection; checking TLS")
-        let peer = ChallengePeer(role: .mac, connection: connection, token: token) { [weak self] result in
-            if case .failure(let error) = result { self?.fail(error.description) }
+        let resuming = phase == .paused
+        guard phase == .offered || (resuming && windowIsOpen()), let credential else {
+            connection.cancel()
+            return
+        }
+        phase = resuming ? .resumeHandshake : .initialHandshake
+        if !resuming { self.credential = nil }  // The first candidate consumes the cable invitation.
+        let id = UUID()
+        attempt = id
+        let peer = ChallengePeer(role: .mac, connection: connection, token: credential.token) { [weak self] result in
+            guard let self, self.attempt == id, case .failure(let error) = result else { return }
+            self.attempt = nil
+            self.challenge = nil
+            if resuming {
+                guard self.windowIsOpen() else { return }
+                self.phase = .paused
+                self.onDiagnostic?("Resume candidate did not authenticate")
+            } else { self.fail(error.description) }
         }
         challenge = peer
-        peer.onObservation = { [weak self] event in self?.onDiagnostic?(event.summary) }
+        onDiagnostic?("Received a connection; checking TLS")
+        guard attempt == id else { return }
+        peer.onObservation = { [weak self] event in
+            guard let self, self.attempt == id else { return }
+            self.onDiagnostic?(event.summary)
+        }
         LiveLink.start(peer) { [weak self] link in
-            guard let self, self.phase == .authenticating else { link.stop(); return }
-            self.link = link
-            self.phase = .connected
+            guard let self, self.attempt == id, !resuming || self.windowIsOpen() else { link.stop(); return }
+            self.attempt = nil
             self.challenge = nil
-            let deliver = self.onReady
-            self.onReady = nil
-            self.onError = nil
-            deliver?(link)
+            self.expiryTask?.cancel()
+            self.expiryTask = nil
+            self.resumeDeadline = nil
+            self.connected(link, port: credential.port)
+        }
+    }
+
+    private func connected(_ link: LiveLink, port: NWEndpoint.Port) {
+        self.link = link
+        phase = .connected
+        let next = nextInvitation(port: port)
+        credential = next
+        link.onRemoteStop = { [weak self] in
+            guard let self, self.credential?.token == next.token else { return }
+            self.stop()
+        }
+        link.issue(next) { [weak self, weak link] sent in
+            guard let self, let link, self.link === link, self.phase == .connected else { return }
+            if sent { self.onReady?(link) } else { self.fail("The iPad could not receive its resume invitation.") }
         }
     }
 
     func stop() {
         guard phase != .stopped else { return }
         phase = .stopped
-        token = nil
+        credential = nil
+        attempt = nil
+        resumeDeadline = nil
+        expiryTask?.cancel()
+        expiryTask = nil
         onInvitation = nil
         onReady = nil
         onError = nil

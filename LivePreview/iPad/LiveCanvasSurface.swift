@@ -121,16 +121,20 @@ final class LiveCanvasSurface: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func install(_ video: LiveVideoView) {
-        reset()
+        pauseVideo()
         self.video = video
         board.insertSubview(video, belowSubview: canvas)
     }
 
-    func reset() {
+    func pauseVideo() {
         board.isHidden = true
         video?.stop()
         video = nil
         canvas.isUserInteractionEnabled = false
+    }
+
+    func reset() {
+        pauseVideo()
         canvas.drawing = PKDrawing()
         canvas.undoManager?.removeAllActions()
     }

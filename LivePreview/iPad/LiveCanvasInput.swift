@@ -54,6 +54,13 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         publishCommitted()
     }
 
+    func synchronize(force: Bool = false) {
+        reconcile?.cancel()
+        reconcile = nil
+        if force { lastSent = nil }
+        publishCommitted()
+    }
+
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard canvas.isUserInteractionEnabled else { return }
         if previewTool != nil, canvas.drawing.strokes.count == previewBaseCount { return }

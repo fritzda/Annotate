@@ -5,14 +5,19 @@ import Network
 /// one-byte type, a four-byte big-endian payload length, and exactly that many bytes.
 @MainActor
 final class LiveLink {
+    enum EndControl: UInt8 { case pause = 5, stop = 6 }
     var onMessage: ((UInt8, Data) -> Void)?
     var onClose: ((String) -> Void)?
+    var onResumeInvitation: ((ProbeInvitation) -> Void)?
+    var onRemoteStop: (() -> Void)?
 
     private let connection: NWConnection
     private let role: ChallengePeer.Role
     private var reading = false
     private var closed = false
     private var sending = false
+    private var ending: EndControl?
+    private var endCompletions = [() -> Void]()
     private var pending = [UInt8: Data]()
     private var pendingOrder = [UInt8]()
     private var receiveBuffer = Data()
@@ -76,13 +81,15 @@ final class LiveLink {
         case 1: sender == .mac && (1...(2 * 1024 * 1024)).contains(count)
         case 2: sender == .iPad && (1...(512 * 1024)).contains(count)
         case 3: count == 0
+        case 4: sender == .mac && (1...200).contains(count)
+        case EndControl.pause.rawValue, EndControl.stop.rawValue: sender == .iPad && count == 0
         default: false
         }
     }
 
     /// Only a complete replacement snapshot can be queued behind the in-flight send.
     func sendLatest(type: UInt8, data: Data) {
-        guard !closed, Self.valid(data.count, type: type, sender: role) else { return }
+        guard !closed, ending == nil, (1...3).contains(type), Self.valid(data.count, type: type, sender: role) else { return }
         if sending {
             if pending.updateValue(data, forKey: type) == nil { pendingOrder.append(type) }
         } else {
@@ -90,23 +97,60 @@ final class LiveLink {
         }
     }
 
-    private func send(type: UInt8, data: Data) {
+    /// The server sends the next one-use ticket before handing the link to the capture engine.
+    func issue(_ invitation: ProbeInvitation, completion: @escaping @MainActor (Bool) -> Void) {
+        let bytes = Data(invitation.text.utf8)
+        guard !closed, !sending, Self.valid(bytes.count, type: 4, sender: role) else { completion(false); return }
+        send(type: 4, data: bytes, processed: completion)
+    }
+
+    private func send(type: UInt8, data: Data, processed: (@MainActor (Bool) -> Void)? = nil) {
         sending = true
         var headerLength = UInt32(data.count).bigEndian
         var record = Data(capacity: 5 + data.count)
         record.append(type)
         withUnsafeBytes(of: &headerLength) { record.append(contentsOf: $0) }
         record.append(data)
-        connection.send(content: record, completion: .contentProcessed { [weak self] error in
+        let context: NWConnection.ContentContext = EndControl(rawValue: type) == nil ? .defaultMessage : .finalMessage
+        connection.send(content: record, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self] error in
             MainActor.assumeIsolated {
-                guard let self, !self.closed else { return }
-                if error != nil { self.close("The live connection could not send data."); return }
+                guard let self, !self.closed else { processed?(false); return }
+                if error != nil { self.close("The live connection could not send data."); processed?(false); return }
                 self.sending = false
-                guard !self.pendingOrder.isEmpty else { return }
-                let next = self.pendingOrder.removeFirst()
-                if let data = self.pending.removeValue(forKey: next) { self.send(type: next, data: data) }
+                if let ending = self.ending, type == ending.rawValue {
+                    self.close("Disconnected.")
+                } else {
+                    self.sendNext()
+                }
+                processed?(true)
             }
         })
+    }
+
+    private func sendNext() {
+        if !pendingOrder.isEmpty {
+            let next = pendingOrder.removeFirst()
+            if let data = pending.removeValue(forKey: next) { send(type: next, data: data) }
+        } else if let ending {
+            send(type: ending.rawValue, data: Data())
+        }
+    }
+
+    /// Called on the tablet. Drain the final ink snapshot on pause, flush the control,
+    /// and release even if iPadOS suspends the app or the peer disappears.
+    func end(_ control: EndControl, completion: (() -> Void)? = nil) {
+        guard !closed, role == .iPad else { completion?(); return }
+        if let completion { endCompletions.append(completion) }
+        guard ending == nil else { return }
+        ending = control
+        onMessage = nil
+        onResumeInvitation = nil
+        timer?.cancel()
+        timer = nil
+        pendingOrder.removeAll { type in control == .stop || type != 2 }
+        pending = pending.filter { type, _ in control == .pause && type == 2 }
+        if !sending { sendNext() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in close("Disconnected.") }
     }
 
     private func receiveHeader() {
@@ -119,18 +163,28 @@ final class LiveLink {
                 self.close("The other device sent an invalid live message.")
                 return
             }
-            if type == 3 {
-                self.lastReceived = .now
-                self.receiveHeader()
-            } else {
-                self.read(length) { [weak self] data in
-                    guard let self else { return }
-                    self.lastReceived = .now
-                    self.onMessage?(type, data)
-                    self.receiveHeader()
-                }
-            }
+            if length == 0 { self.received(type, data: Data()) }
+            else { self.read(length) { [weak self] data in self?.received(type, data: data) } }
         }
+    }
+
+    private func received(_ type: UInt8, data: Data) {
+        lastReceived = .now
+        if type == 4 {
+            if let onResumeInvitation {
+                guard let text = String(data: data, encoding: .utf8),
+                      let invitation = try? ProbeInvitation.parse(text) else {
+                    close("The Mac sent an invalid resume invitation.")
+                    return
+                }
+                onResumeInvitation(invitation)
+            }
+        } else if type != 3 {
+            let revoke = type == EndControl.stop.rawValue ? onRemoteStop : nil
+            onMessage?(type, data)
+            revoke?()
+        }
+        receiveHeader()
     }
 
     /// Bound each Network.framework read and assemble one length-checked payload.
@@ -174,8 +228,13 @@ final class LiveLink {
         connection.stateUpdateHandler = nil
         connection.cancel()
         onMessage = nil
+        onResumeInvitation = nil
+        onRemoteStop = nil
         let notify = onClose
         onClose = nil
         notify?(reason)
+        let completions = endCompletions
+        endCompletions.removeAll()
+        for completion in completions { completion() }
     }
 }
