@@ -13,7 +13,9 @@ final class LiveCanvasController: UIViewController {
     private let connectionButton = UIButton(type: .system)
     private lazy var pairing = LivePadPairing(presenter: self, idle: { [weak self] in
         guard let self else { return false }
-        return authorization == nil && !inBackground && !obscured && view.window?.windowScene?.activationState == .foregroundActive
+        // A full-screen connection sheet can detach its presenting canvas from the window.
+        let scene = owningScene ?? viewIfLoaded?.window?.windowScene
+        return authorization == nil && !inBackground && !obscured && scene?.activationState == .foregroundActive
     }, status: { [weak self] message in self?.statusLabel.text = message }, revoked: { [weak self] in
         self?.finish(state: "stopped", message: "Mac forgotten", reason: "forgotten")
     }, receive: { [weak self] run, invitation in
