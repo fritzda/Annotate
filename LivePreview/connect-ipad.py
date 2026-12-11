@@ -33,7 +33,7 @@ def main():
         sys.exit("The invitation must be the Mac app’s private session file.")
     envelope = json.loads(invitation.read_text())
     uuid.UUID(envelope["runID"])
-    if not isinstance(envelope.get("invitation"), str) or not envelope["invitation"].startswith(("M0TLS1|", "LIVEP2P1|", "LIVEUSB1|")):
+    if not isinstance(envelope.get("invitation"), str) or not envelope["invitation"].startswith(("M0TLS1|", "LIVEP2P1|", "LIVEUSB1|", "LIVEBLE1|")):
         sys.exit("Invalid Annotate Live invitation.")
 
     with tempfile.TemporaryDirectory() as directory:
@@ -59,7 +59,7 @@ def main():
         ctl(["copy", "to", *common, "--domain-type", "appDataContainer", "--domain-identifier", bundle,
              "--source", str(invitation), "--destination", "tmp/live-invitation.json"])
         ctl(["process", "launch", *common, "--terminate-existing", bundle])
-        route = "USB cable" if envelope["invitation"].startswith("LIVEUSB1|") else "Wi-Fi"
+        route = {"LIVEUSB1": "USB cable", "LIVEBLE1": "Bluetooth"}.get(envelope["invitation"].split("|", 1)[0], "Wi-Fi")
         print(f"Opened Annotate Live on the paired iPad with a {route} invitation.")
 
 

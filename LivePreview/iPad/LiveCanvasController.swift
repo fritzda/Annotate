@@ -320,6 +320,7 @@ final class LiveCanvasController: UIViewController {
         let id = UUID()
         sessionID = id
         report?.record.state = resuming ? "resuming" : "connecting"
+        report?.record.bluetoothControl = invitation.usesBluetooth ? LiveBluetoothTraffic() : nil
         report?.record.phase = "authenticating"
         report?.record.authenticated = false
         statusLabel.text = resuming ? "Reconnecting to Mac…" : "Connecting to Mac…"

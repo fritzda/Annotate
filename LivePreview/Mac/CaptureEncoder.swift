@@ -19,10 +19,11 @@ struct CaptureFrame: @unchecked Sendable {
 
 /// Created, used and released on the capture output's serial encoding queue.
 final class CaptureEncoder {
-    static let framesPerSecond: Int32 = 24
+    private let frameRate: Int32
     private let session: VTCompressionSession
 
-    init(width: Int, height: Int) throws {
+    init(width: Int, height: Int, bluetooth: Bool = false) throws {
+        frameRate = bluetooth ? 2 : 24
         var created: VTCompressionSession?
         let specification: [CFString: Any] = [
             kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
@@ -39,8 +40,8 @@ final class CaptureEncoder {
             kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_MaxKeyFrameInterval: 1,
-            kVTCompressionPropertyKey_ExpectedFrameRate: Self.framesPerSecond,
-            kVTCompressionPropertyKey_AverageBitRate: 8_000_000,
+            kVTCompressionPropertyKey_ExpectedFrameRate: frameRate,
+            kVTCompressionPropertyKey_AverageBitRate: bluetooth ? 160_000 : 8_000_000,
             kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
             kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
             kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2
@@ -58,7 +59,7 @@ final class CaptureEncoder {
         var flags: VTEncodeInfoFlags = []
         let status = VTCompressionSessionEncodeFrame(
             session, imageBuffer: frame.image, presentationTimeStamp: frame.time,
-            duration: CMTime(value: 1, timescale: Self.framesPerSecond),
+            duration: CMTime(value: 1, timescale: frameRate),
             frameProperties: forceIDR, infoFlagsOut: &flags
         ) { status, flags, sample in
             let value: Result<Data?, CaptureFailure>

@@ -12,11 +12,18 @@ final class LiveMacPairing: NSObject {
     private let name = Host.current().localizedName ?? "Mac"
     private let store = LivePairKeychain()
     private let status = NSTextField(wrappingLabelWithString: "Open Annotate on your iPad to pair.")
+    private let routeStatus = NSTextField(wrappingLabelWithString: "")
     private let pair = NSButton()
     private let cancel = NSButton()
     private let forget = NSButton()
     private var listener: NWListener?
     private let cable = LiveMacCableTransport()
+    private var bluetoothSelected = false
+    private var bluetoothLease: UUID?
+    private var directListener: NWListener?
+    private var directPort: NWEndpoint.Port?
+    private var wifiUnavailable = false
+    private var bluetoothNotice: String?
     private var sockets = [UUID: NWConnection]()
     private var enrollID: UUID?
     private var approval: CheckedContinuation<Bool, Never>?
@@ -38,6 +45,11 @@ final class LiveMacPairing: NSObject {
         let buttons = NSStackView(views: [pair, cancel, forget])
         controls.addArrangedSubview(buttons)
         controls.addArrangedSubview(status)
+        controls.addArrangedSubview(routeStatus)
+        routeStatus.preferredMaxLayoutWidth = 540
+        routeStatus.textColor = .secondaryLabelColor
+        routeStatus.setAccessibilityIdentifier("pairingRoutes")
+        routeStatus.isHidden = true
         status.preferredMaxLayoutWidth = 540
         status.setAccessibilityIdentifier("pairingStatus")
         refresh()
@@ -52,8 +64,16 @@ final class LiveMacPairing: NSObject {
         guard Self.unlocked else { return }
         do {
             peer = try store.read()
-            canUseStore = true
-            guard listener == nil else { refresh(); return }
+        } catch {
+            canUseStore = false
+            stopDirect()
+            status.stringValue = String(describing: error)
+            return
+        }
+        canUseStore = true
+        updateDirect()
+        guard listener == nil else { refresh(); return }
+        do {
             let parameters = NWParameters.tcp
             parameters.acceptLocalOnly = true
             parameters.includePeerToPeer = true
@@ -65,13 +85,16 @@ final class LiveMacPairing: NSObject {
                     guard let self, let socket, self.listener === socket else { return }
                     switch state {
                     case .ready:
-                        if LiveMacCableTransport.isAvailable, let port = socket.port {
-                            self.cable.startPairing(sessionID: self.instance, port: port)
-                        }
-                    case .failed(let error):
-                        self.stop()
-                        self.status.stringValue = "Device discovery failed (\(error)). Choose Pair to retry."
-                    case .waiting(let error): self.status.stringValue = "Waiting for the local network (\(error))."
+                        self.wifiUnavailable = false
+                        self.updateRouteStatus()
+                    case .failed:
+                        self.listener = nil
+                        socket.cancel()
+                        self.wifiUnavailable = true
+                        self.updateRouteStatus()
+                    case .waiting:
+                        self.wifiUnavailable = true
+                        self.updateRouteStatus()
                     default: break
                     }
                 }
@@ -81,7 +104,85 @@ final class LiveMacPairing: NSObject {
             }
             refresh()
             socket.start(queue: .main)
-        } catch { canUseStore = false; status.stringValue = String(describing: error) }
+        } catch {
+            wifiUnavailable = true
+            updateRouteStatus()
+        }
+    }
+
+    func useBluetooth(_ enabled: Bool) {
+        bluetoothSelected = enabled
+        if !enabled { bluetoothNotice = nil }
+        updateDirect()
+        updateRouteStatus()
+    }
+
+    private func updateDirect() {
+        guard canUseStore, Self.unlocked, LiveMacCableTransport.isAvailable || bluetoothSelected else { stopDirect(); return }
+        if directListener != nil { updateBluetoothOffer(); return }
+        do {
+            let socket = try LiveCableIO.localListener(.any)
+            directListener = socket
+            socket.stateUpdateHandler = { [weak self, weak socket] state in MainActor.assumeIsolated {
+                guard let self, let socket, self.directListener === socket else { return }
+                switch state {
+                case .ready:
+                    if let port = socket.port {
+                        self.directPort = port
+                        if LiveMacCableTransport.isAvailable { self.cable.startPairing(sessionID: self.instance, port: port) }
+                        self.updateBluetoothOffer()
+                        self.updateRouteStatus()
+                    }
+                case .failed(let error), .waiting(let error):
+                    self.stopDirect()
+                    self.routeStatus.isHidden = false
+                    self.routeStatus.stringValue = "Direct pairing is unavailable: \(error.localizedDescription)"
+                default: break
+                }
+            } }
+            socket.newConnectionHandler = { [weak self, weak socket] connection in MainActor.assumeIsolated {
+                guard let self, let socket, self.directListener === socket else { connection.cancel(); return }
+                self.accept(connection)
+            } }
+            socket.start(queue: .main)
+        } catch {
+            routeStatus.isHidden = false
+            routeStatus.stringValue = "Direct pairing is unavailable: \(error.localizedDescription)"
+        }
+    }
+
+    private func updateBluetoothOffer() {
+        if bluetoothSelected, let port = directPort, bluetoothLease == nil {
+            bluetoothLease = LiveMacBluetoothTransport.shared.offer(.pairing, instance: instance, port: port) { [weak self] message in
+                self?.bluetoothNotice = message
+                self?.updateRouteStatus()
+            }
+        } else if !bluetoothSelected, let lease = bluetoothLease {
+            LiveMacBluetoothTransport.shared.release(lease)
+            bluetoothLease = nil
+        }
+    }
+
+    /// Discovery status is independent of the numeric code and local confirmation fields.
+    private func updateRouteStatus() {
+        var details = [String]()
+        if wifiUnavailable {
+            details.append("Wi-Fi discovery is unavailable. For Wi-Fi, allow Annotate in System Settings → Privacy & Security → Local Network.")
+            if directPort != nil, LiveMacCableTransport.isAvailable { details.append("You can pair over a USB data cable.") }
+            if !bluetoothSelected { details.append("Choose Bluetooth on the Mac to pair over Bluetooth.") }
+        }
+        if bluetoothSelected {
+            details.append(bluetoothNotice ?? "On iPad, tap Connect and choose Find Macs over Bluetooth.")
+        }
+        routeStatus.stringValue = details.joined(separator: " ")
+        routeStatus.isHidden = details.isEmpty
+    }
+
+    private func stopDirect() {
+        cable.stop()
+        if let lease = bluetoothLease { LiveMacBluetoothTransport.shared.release(lease); bluetoothLease = nil }
+        directListener?.cancel(); directListener = nil
+        directPort = nil
     }
 
     private var beacon: LivePairBeacon {
@@ -105,8 +206,8 @@ final class LiveMacPairing: NSObject {
     @objc private func pairButton() {
         guard Self.unlocked else { return }
         if approval != nil { completeApproval(true); return }
-        if listener == nil || !canUseStore { start() }
-        guard listener != nil, canUseStore, peer == nil, enrollID == nil else { return }
+        if (listener == nil && directListener == nil) || !canUseStore { start() }
+        guard listener != nil || directListener != nil, canUseStore, peer == nil, enrollID == nil else { return }
         outbound?.cancel()
         outbound = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(90)) } catch { return }
@@ -141,9 +242,9 @@ final class LiveMacPairing: NSObject {
     }
 
     func stop() {
+        stopDirect()
         listener?.cancel()
         listener = nil
-        cable.stop()
         for connection in sockets.values { connection.cancel() }
         sockets.removeAll()
         peer = nil

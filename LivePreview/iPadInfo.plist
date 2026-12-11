@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Find your Mac and use Bluetooth to receive its shared display and send your annotations.</string>
 <key>NSBonjourServices</key><array><string>_annotatelive._tcp</string><string>_annotatepair._tcp</string></array>
 </dict></plist>

@@ -12,6 +12,7 @@ final class LiveListener {
     private let destination: ProbeInvitation.Destination
     private let pin: Data
     private var cable: LiveMacCableTransport?
+    private var bluetoothLease: UUID?
     private var phase = Phase.idle
     var hasStopped: Bool { phase == .stopped }
     private var listenerReady = false
@@ -51,6 +52,10 @@ final class LiveListener {
 
     convenience init(listener: NWListener, address: IPv4Address, pin: Data) throws {
         try self.init(listener: listener, destination: .address(address), pin: pin)
+    }
+
+    convenience init(bluetoothID: UUID, identity: sec_identity_t, pin: Data) throws {
+        try self.init(listener: FixtureTLS.listener(identity: identity), destination: .bluetooth(bluetoothID), pin: pin)
     }
 
     init(listener: NWListener, destination: ProbeInvitation.Destination, pin: Data) throws {
@@ -119,7 +124,13 @@ final class LiveListener {
             cable?.onStatus = { [weak self] message in self?.onDiagnostic?(message) }
             cable?.start(sessionID: sessionID, controlPort: port)
         }
-        let invitation = nextInvitation(port: cable == nil ? port : ProbeInvitation.cablePort)
+        if case .bluetooth(let instance) = destination {
+            bluetoothLease = LiveMacBluetoothTransport.shared.offer(.control, instance: instance, port: port,
+                failure: { [weak self] reason in self?.fail(reason) }) {
+                [weak self] message in self?.onDiagnostic?(message)
+            }
+        }
+        let invitation = nextInvitation(port: clientPort(port))
         credential = invitation
         phase = .offered
         let deliver = onInvitation
@@ -131,11 +142,19 @@ final class LiveListener {
         ProbeInvitation(destination: destination, port: port, pin: pin, token: ProbeInvitation.randomBytes())
     }
 
+    private func clientPort(_ actual: NWEndpoint.Port) -> NWEndpoint.Port {
+        switch destination {
+        case .bluetooth: ProbeInvitation.bluetoothPort
+        case .cable: ProbeInvitation.cablePort
+        default: actual
+        }
+    }
+
     /// Called only after the dedicated pairing channel authenticated the remembered iPad.
     func invitationForRememberedPeer() -> ProbeInvitation? {
         guard allowsRememberedReturn?() == true, phase == .offered || phase == .paused || phase == .remembered,
               let port = listener.port else { return nil }
-        let fresh = nextInvitation(port: cable == nil ? port : ProbeInvitation.cablePort)
+        let fresh = nextInvitation(port: clientPort(port))
         credential = fresh
         phase = .offered
         resumeDeadline = nil
@@ -216,6 +235,7 @@ final class LiveListener {
             } else { self.expireTicket(error.description) }
         }
         challenge = peer
+        if credential.usesBluetooth { peer.handshakeSeconds = 18 }
         onDiagnostic?("Received a connection; checking TLS")
         guard attempt == id else { return }
         peer.onObservation = { [weak self] event in
@@ -234,6 +254,7 @@ final class LiveListener {
     }
 
     private func connected(_ link: LiveLink, port: NWEndpoint.Port) {
+        if case .bluetooth = destination { link.usesBluetooth = true }
         self.link = link
         phase = .connected
         let next = nextInvitation(port: port)
@@ -263,6 +284,8 @@ final class LiveListener {
         allowsRememberedReturn = nil
         cable?.stop()
         cable = nil
+        if let bluetoothLease { LiveMacBluetoothTransport.shared.release(bluetoothLease) }
+        bluetoothLease = nil
         listener.cancel()
         challenge?.cancel()
         challenge = nil

@@ -1,0 +1,275 @@
+import Foundation
+import Network
+@preconcurrency import CoreBluetooth
+#if os(iOS)
+import UIKit
+#endif
+
+@MainActor
+final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManagerDelegate, @preconcurrency CBPeripheralDelegate {
+    struct Candidate { let id: UUID; let lane: LiveBluetoothLane }
+    private struct Request {
+        let id: UUID
+        let lease: UUID
+        var complete: ((Result<Void, Error>) -> Void)?
+        var channel: CBL2CAPChannel?
+        var bridge: LiveBluetoothStreamBridge?
+        var timer: Task<Void, Never>?
+    }
+    static let shared = LivePadBluetoothTransport()
+    var onCandidate: ((Candidate) -> Void)?
+    var onLost: ((UUID) -> Void)?
+    var onStatus: ((String) -> Void)?
+    private var central: CBCentralManager?
+    private var devices = [UUID: CBPeripheral]()
+    private var peers = [UUID: (CBPeripheral, LiveBluetoothAdvertisement)]()
+    private var requests = [LiveBluetoothLane: Request]()
+    private var opening = [UUID: (LiveBluetoothLane, UUID)]()
+    private var listeners = [LiveBluetoothLane: NWListener]()
+    private var ready = Set<LiveBluetoothLane>()
+    private var foregroundDiscovery = false
+    private var generation = UUID()
+    private var previous = LiveBluetoothTraffic()
+#if os(iOS)
+    private var background: NSObjectProtocol?
+#endif
+
+    var traffic: LiveBluetoothTraffic {
+        let current = requests[.control]?.bridge?.traffic ?? LiveBluetoothTraffic()
+        return LiveBluetoothTraffic(fromRadio: previous.fromRadio + current.fromRadio, toRadio: previous.toRadio + current.toRadio)
+    }
+
+    func discover() throws {
+        foregroundDiscovery = true
+        try start()
+    }
+
+    func endDiscovery() {
+        foregroundDiscovery = false
+        if requests.isEmpty { stop() }
+    }
+
+    private func start() throws {
+        guard central == nil else { return }
+        let run = generation
+        do {
+            for lane in LiveBluetoothLane.allCases {
+                let socket = try LiveCableIO.localListener(lane.localPort)
+                listeners[lane] = socket
+                socket.stateUpdateHandler = { [weak self] state in MainActor.assumeIsolated {
+                    guard let self, self.generation == run else { return }
+                    switch state {
+                    case .ready: self.ready.insert(lane); self.openRequested()
+                    case .failed(let error), .waiting(let error): self.stop(error)
+                    default: break
+                    }
+                } }
+                socket.newConnectionHandler = { [weak self] connection in MainActor.assumeIsolated {
+                    guard let self, self.generation == run else { connection.cancel(); return }
+                    self.accept(connection, lane: lane)
+                } }
+                socket.start(queue: .main)
+            }
+            central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+#if os(iOS)
+            background = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
+#endif
+        } catch { stop(error); throw error }
+    }
+
+    func prepare(_ lane: LiveBluetoothLane, id: UUID, lease: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+        if let old = requests[lane] { release(old.lease) }
+        if lane == .control { previous = LiveBluetoothTraffic() }
+        do { try start() } catch { completion(.failure(error)); return }
+        if let state = central?.state, [.unauthorized, .unsupported, .poweredOff].contains(state) {
+            completion(.failure(ProbeFailure("Bluetooth is unavailable. Check Bluetooth power and Annotate’s permission in Settings."))); return
+        }
+        requests[lane] = Request(id: id, lease: lease, complete: completion)
+        requests[lane]?.timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(40)) } catch { return }
+            self?.fail(lane, lease: lease, ProbeFailure("The Bluetooth Mac did not open its encrypted channel. Check Bluetooth and approve the system pairing prompt."))
+        }
+        openRequested()
+    }
+
+    func readyForPairing(id: UUID, lease: UUID) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                prepare(.pairing, id: id, lease: lease) { continuation.resume(with: $0) }
+            }
+        } onCancel: { Task { @MainActor in self.release(lease) } }
+    }
+
+    func release(_ lease: UUID) {
+        guard let (lane, request) = requests.first(where: { $0.value.lease == lease }) else { return }
+        requests[lane] = nil
+        request.timer?.cancel()
+        request.bridge?.stop()
+        if let channel = request.channel { channel.inputStream.close(); channel.outputStream.close() }
+        request.complete?(.failure(CancellationError()))
+        if !foregroundDiscovery, requests.isEmpty { stop() } else { openRequested() }
+    }
+
+    private func fail(_ lane: LiveBluetoothLane, lease: UUID, _ error: Error) {
+        guard requests[lane]?.lease == lease else { return }
+        let completion = requests[lane]?.complete
+        requests[lane]?.complete = nil
+        release(lease)
+        completion?(.failure(error))
+    }
+
+    private func openRequested() {
+        guard central?.state == .poweredOn else { return }
+        for lane in LiveBluetoothLane.allCases {
+            guard ready.contains(lane), let request = requests[lane], request.complete != nil,
+                  let (peer, info) = peers[request.id], info.psm(lane) != 0, peer.state == .connected,
+                  opening[peer.identifier] == nil else { continue }
+            opening[peer.identifier] = (lane, request.lease)
+            peer.openL2CAPChannel(info.psm(lane))
+        }
+    }
+
+    private func accept(_ socket: NWConnection, lane: LiveBluetoothLane) {
+        guard var request = requests[lane], let channel = request.channel, request.bridge == nil else { socket.cancel(); return }
+        let lease = request.lease
+        request.channel = nil
+        request.timer?.cancel(); request.timer = nil
+        let bridge = LiveBluetoothStreamBridge(channel: channel, network: socket) { [weak self] traffic in
+            guard let self else { return }
+            if lane == .control { self.previous.fromRadio += traffic.fromRadio; self.previous.toRadio += traffic.toRadio }
+            if self.requests[lane]?.lease == lease {
+                self.requests[lane]?.bridge = nil; self.release(lease)
+            }
+        }
+        request.bridge = bridge
+        requests[lane] = request
+        bridge.start()
+    }
+
+    func stop(_ error: Error = CancellationError()) {
+        generation = UUID()
+        let old = requests
+        requests.removeAll()
+        for r in old.values {
+            r.timer?.cancel(); r.bridge?.stop()
+            if let channel = r.channel { channel.inputStream.close(); channel.outputStream.close() }
+        }
+        if let central {
+            if central.state == .poweredOn {
+                central.stopScan()
+                for peer in devices.values { peer.delegate = nil; central.cancelPeripheralConnection(peer) }
+            }
+            central.delegate = nil
+        }
+        central = nil
+        for socket in listeners.values { socket.cancel() }
+        listeners.removeAll(); ready.removeAll(); devices.removeAll(); peers.removeAll(); opening.removeAll()
+        foregroundDiscovery = false
+#if os(iOS)
+        if let background { NotificationCenter.default.removeObserver(background) }; background = nil
+#endif
+        for r in old.values { r.complete?(.failure(error)) }
+    }
+
+    func centralManagerDidUpdateState(_ manager: CBCentralManager) {
+        guard manager === central else { return }
+        switch manager.state {
+        case .poweredOn: manager.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
+        case .unauthorized, .poweredOff, .unsupported:
+            let message = manager.state == .unauthorized ? "Allow Bluetooth for Annotate in Settings." :
+                (manager.state == .poweredOff ? "Bluetooth is off on the iPad." : "Bluetooth LE is unavailable on this iPad.")
+            onStatus?(message)
+            for (lane, value) in Array(requests) { fail(lane, lease: value.lease, ProbeFailure(message)) }
+            peers.removeAll(); devices.removeAll(); opening.removeAll()
+        default: break
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard self.central === central, devices[peripheral.identifier] == nil, devices.count < 6 else { return }
+        devices[peripheral.identifier] = peripheral
+        peripheral.delegate = self
+        central.connect(peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard self.central === central else { return }
+        peripheral.discoverServices([LiveBluetoothAdvertisement.service])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        disconnected(central, peripheral)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        disconnected(central, peripheral)
+    }
+
+    private func disconnected(_ manager: CBCentralManager, _ peripheral: CBPeripheral) {
+        guard central === manager else { return }
+        let ids = peers.filter { $0.value.0 === peripheral }.map(\.key)
+        opening[peripheral.identifier] = nil
+        for id in ids {
+            peers[id] = nil
+            onLost?(id)
+            for (lane, request) in Array(requests) where request.id == id {
+                fail(lane, lease: request.lease, ProbeFailure("The Bluetooth Mac disconnected."))
+            }
+        }
+        devices[peripheral.identifier] = nil
+        if central === manager, manager.state == .poweredOn {
+            manager.stopScan()
+            manager.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == LiveBluetoothAdvertisement.service }) else { return }
+        peripheral.discoverCharacteristics([LiveBluetoothAdvertisement.characteristic], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        guard devices[peripheral.identifier] === peripheral,
+              invalidatedServices.contains(where: { $0.uuid == LiveBluetoothAdvertisement.service }) else { return }
+        for (id, entry) in Array(peers) where entry.0 === peripheral { peers[id] = nil; onLost?(id) }
+        peripheral.discoverServices([LiveBluetoothAdvertisement.service])
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil, let info = service.characteristics?.first(where: { $0.uuid == LiveBluetoothAdvertisement.characteristic }) else { return }
+        peripheral.setNotifyValue(true, for: info); peripheral.readValue(for: info)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard devices[peripheral.identifier] === peripheral, error == nil,
+              characteristic.uuid == LiveBluetoothAdvertisement.characteristic, let data = characteristic.value,
+              let info = LiveBluetoothAdvertisement(data) else { return }
+        peers = peers.filter { $0.key == info.instance || $0.value.0 !== peripheral }
+        peers[info.instance] = (peripheral, info)
+        for lane in LiveBluetoothLane.allCases where info.psm(lane) != 0 { onCandidate?(Candidate(id: info.instance, lane: lane)) }
+        openRequested()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
+        guard let (lane, lease) = opening.removeValue(forKey: peripheral.identifier),
+              requests[lane]?.lease == lease else {
+            channel?.inputStream.close(); channel?.outputStream.close(); openRequested(); return
+        }
+        guard error == nil, let channel, let request = requests[lane],
+              let (_, info) = peers[request.id], info.psm(lane) == channel.psm else {
+            channel?.inputStream.close(); channel?.outputStream.close()
+            fail(lane, lease: lease, error ?? ProbeFailure("The Mac returned an unexpected Bluetooth channel.")); openRequested(); return
+        }
+        let callback = request.complete
+        requests[lane]?.complete = nil
+        requests[lane]?.channel = channel
+        requests[lane]?.timer?.cancel()
+        requests[lane]?.timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.release(lease)
+        }
+        callback?(.success(()))
+        openRequested()
+    }
+}
