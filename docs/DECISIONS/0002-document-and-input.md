@@ -1,0 +1,11 @@
+# ADR 2 — One document per display, committed on the Mac
+
+**Proposed.** The existing `DrawingPath` has one width and an AppKit path cache. The iPad donor sends actual point pressure but treats its PencilKit undo journal as a mirror of an independent Mac stack. A remote erase or concurrent local stroke breaks that assumption. [Mac input](../research/A-annotate.md) · [iPad input](../research/B-ipad-overlay.md)
+
+Keep the Mac document responsible for stable object IDs, paint order, per-display revision, live drafts keyed by source/gesture, and undo transactions. Adapt existing types at a value boundary. Store normalized upright coordinates, timestamps within a stroke, optional measured pressure and a logical point width. Keep caches, selection handles and platform colors outside the portable schema. Preserve existing constant-width paths and type bands around chronological covers. New geometry may use point pressure without changing legacy appearance.
+
+Use an atomic end-of-gesture commit, idempotent operation IDs, a per-peer receipt watermark and a contiguous stream of document revisions. Undo crosses Mac/iPad input sources within a single display, provided the expected history head still matches. The eraser removes intersected objects in one gesture transaction. Clear and display-geometry changes invalidate affected stale drafts. Global Mac clear retains linked undo across displays. The iPad owns only temporary wet ink and a read-only projection.
+
+A linked clear can have inverse effects on a display outside the iPad's grant. Keep Undo/Redo of that transaction local to the Mac. A tablet receives `requiresLocalHistory` without learning other display identities or mutating either document.
+
+Sending synthetic mouse events would introduce focus and pointer ownership problems. Transferring `PKDrawing` as the source of truth would discard Mac tools and require two history models. Sending only screenshots would add video latency to every new mark and lose undo semantics. Revisit the chosen representation if pressure conformance fixtures or cover-order golden tests disagree across the two platforms. [State research](../research/E-annotation-state.md) · [Protocol](../PROTOCOL_SPEC.md)
