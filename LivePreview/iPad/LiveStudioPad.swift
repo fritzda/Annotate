@@ -58,6 +58,10 @@ final class LiveStudioPad {
         controller.additionalDrawingOptions = { [weak self] in self?.menuGroups() ?? [] }
         controller.onVectorRestore = { [weak self] in self?.restoreVectors($0) }
         input.additionalStrokes = { [weak self] in self?.vectors ?? [] }
+        controller.onAdditionalControl = { [weak self] data in
+            guard let self, let command = LiveStudioCommand.read(data, epoch: self.controller.activeDisplayEpoch) else { return }
+            _ = self.features.contains { $0.receive(command) }
+        }
         configureToolbar()
         features = LiveStudioFeatures.types.map { $0.init(studio: self) }
         rebuildToolbar()

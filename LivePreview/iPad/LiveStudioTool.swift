@@ -61,6 +61,7 @@ protocol LiveStudioFeature: AnyObject {
     func toolbarButtons() -> [UIButton]
     func items(in section: StudioMenuSection) -> [UIMenuElement]
     func refresh()
+    func receive(_ command: LiveStudioCommand) -> Bool
 }
 
 extension LiveStudioFeature {
@@ -68,4 +69,5 @@ extension LiveStudioFeature {
     func toolbarButtons() -> [UIButton] { [] }
     func items(in section: StudioMenuSection) -> [UIMenuElement] { [] }
     func refresh() {}
+    func receive(_ command: LiveStudioCommand) -> Bool { false }
 }

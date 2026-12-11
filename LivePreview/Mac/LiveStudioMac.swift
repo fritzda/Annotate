@@ -24,8 +24,8 @@ final class LiveStudioMac {
     init(host: HostWindow) {
         self.host = host
         features = LiveStudioMacFeatures.types.map { $0.init(studio: self) }
-        host.onStudioControl = { [weak self] data, _ in
-            guard let self, let command = LiveStudioCommand.read(data, epoch: self.host.activeDisplayEpoch),
+        host.onStudioControl = { [weak self] data, peer in
+            guard let self, self.link === peer, let command = LiveStudioCommand.read(data, epoch: self.host.activeDisplayEpoch),
                   self.host.activeScreen != nil else { return false }
             if command.kind == "studio.draft" {
                 self.host.activeOverlay?.showDraft(command.stroke)
@@ -51,5 +51,7 @@ final class LiveStudioMac {
 
 @MainActor
 enum LiveStudioMacFeatures {
-    static let types: [any LiveStudioMacFeature.Type] = [StudioMacVisibility.self, StudioMacClear.self, StudioMacToolbar.self]
+    static let types: [any LiveStudioMacFeature.Type] = [
+        StudioMacTrackpad.self, StudioMacVisibility.self, StudioMacClear.self, StudioMacToolbar.self
+    ]
 }
