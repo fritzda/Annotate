@@ -124,7 +124,7 @@ private final class LinkLoopback {
         tablet?.onMessage = { _, _ in fail("Unexpected extra picture") }
         mac?.onClose = { _ in fail("The idle Mac disconnected before its heartbeat test") }
         tablet?.onClose = { _ in fail("The idle tablet disconnected before its heartbeat test") }
-        var expected: [(UInt8, Data)] = [(7, Data([1])), (2, Data([3])), (7, Data([4])), (2, Data([5]))]
+        var expected: [(UInt8, Data)] = [(7, Data([1])), (2, Data([3])), (7, Data([4])), (2, Data([5])), (2, Data([6])), (2, Data([8]))]
         mac?.onMessage = { [self] type, data in
             guard let next = expected.first, next.0 == type, next.1 == data else { fail("Control crossed an ink update") }
             expected.removeFirst()
@@ -144,6 +144,9 @@ private final class LinkLoopback {
         tablet?.sendLatest(type: 2, data: Data([3]))
         tablet?.sendControl(Data([4]))
         tablet?.sendLatest(type: 2, data: Data([5]))
+        tablet?.sendInkCommit(Data([6]))
+        tablet?.sendLatest(type: 2, data: Data([7]))
+        tablet?.sendLatest(type: 2, data: Data([8]))
     }
 
     private func disconnectTablet() {

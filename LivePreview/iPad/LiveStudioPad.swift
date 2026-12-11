@@ -1,0 +1,271 @@
+import PencilKit
+import SwiftUI
+import UIKit
+
+@MainActor
+final class LiveStudioPad {
+    unowned let controller: LiveCanvasController
+    let surface: LiveCanvasSurface
+    let input: LiveCanvasInput
+    let overlay = StudioInkView()
+    let touchView = StudioTouchView()
+    let toolbar = UIStackView()
+    private let scroll = UIScrollView()
+    private let menuButton = UIButton(type: .system)
+    private var toolButtons: [LiveStudioTool: UIButton] = [:]
+    private var features: [any LiveStudioFeature] = []
+    private(set) var tool: LiveStudioTool = .pen
+    private(set) var vectors: [LiveInkStroke] = []
+    private(set) var draft: LiveInkStroke?
+    private var epoch: UUID?
+    private var anchor: LiveInkPoint?
+    private var lastDraftSent = -Double.infinity
+    var color: UIColor = .systemRed
+    var style: ((LiveStudioTool) -> (width: CGFloat, opacity: CGFloat))?
+    var shapes: [LiveStudioTool: LiveInkShape] = [:]
+    var visible = true { didSet { applyVisibility() } }
+    var canvas: PKCanvasView { surface.canvas }
+    var ready: Bool { controller.activeDisplayEpoch != nil && canvas.isUserInteractionEnabled }
+    var currentStyle: (width: CGFloat, opacity: CGFloat) {
+        style?(tool) ?? (tool == .marker ? 18 : 4, tool == .marker ? 0.45 : 1)
+    }
+
+    init(controller: LiveCanvasController, surface: LiveCanvasSurface, input: LiveCanvasInput) {
+        self.controller = controller
+        self.surface = surface
+        self.input = input
+        let board = surface.canvas.superview!
+        for layer in [overlay as UIView, touchView] {
+            board.addSubview(layer)
+            layer.frame = board.bounds
+            layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+        overlay.isUserInteractionEnabled = false
+        touchView.isMultipleTouchEnabled = true
+        touchView.changed = { [weak self] phase, location, type in
+            self?.trackShape(phase: phase, location: location, type: type)
+        }
+        controller.additionalDrawingOptions = { [weak self] in self?.menuGroups() ?? [] }
+        controller.onVectorRestore = { [weak self] in self?.restoreVectors($0) }
+        input.additionalStrokes = { [weak self] in self?.vectors ?? [] }
+        configureToolbar()
+        features = LiveStudioFeatures.types.map { $0.init(studio: self) }
+        rebuildToolbar()
+        select(.pen)
+    }
+
+    func select(_ next: LiveStudioTool) {
+        if tool != next { cancelDraft() }
+        tool = next
+        if !tool.isPencilKit { controller.dismissNativePicker() }
+        applyTool()
+        refresh()
+    }
+
+    func applyTool() {
+        let style = currentStyle
+        let inkColor = color.withAlphaComponent(style.opacity)
+        switch tool {
+        case .pen, .marker:
+            canvas.tool = PKInkingTool(tool == .pen ? .pen : .marker, color: inkColor, width: style.width)
+        case .eraser: canvas.tool = PKEraserTool(.vector)
+        default: break
+        }
+        applyVisibility()
+    }
+
+    func setInkColor(_ value: UIColor) {
+        color = value
+        applyTool()
+        refresh()
+    }
+
+    func send(_ kind: String, flag: Bool? = nil, stroke: LiveInkStroke? = nil, payload: Data? = nil) {
+        guard let epoch = controller.activeDisplayEpoch,
+              let bytes = try? JSONEncoder().encode(LiveStudioCommand(kind: "studio." + kind, epoch: epoch,
+                                                                      flag: flag, stroke: stroke, payload: payload)) else { return }
+        controller.sendFeatureControl(bytes)
+    }
+
+    func restoreVectors(_ strokes: [LiveInkStroke]) {
+        vectors = strokes
+        anchor = nil
+        draft = nil
+        displayVectors()
+    }
+
+    func replaceVectors(_ strokes: [LiveInkStroke]) {
+        restoreVectors(strokes)
+        input.synchronize(force: true)
+        refresh()
+    }
+
+    func refresh() {
+        if epoch != controller.activeDisplayEpoch || !ready {
+            anchor = nil
+            draft = nil
+            displayVectors()
+            epoch = controller.activeDisplayEpoch
+        }
+        scroll.isHidden = !ready
+        surface.toolbarInset = ready ? 54 : 0
+        applyVisibility()
+        for (item, button) in toolButtons {
+            button.isSelected = item == tool
+            button.tintColor = item == tool ? .white : .label
+            button.backgroundColor = item == tool ? .systemBlue : .clear
+            button.accessibilityTraits = item == tool ? [.button, .selected] : .button
+        }
+        for feature in features { feature.refresh() }
+        menuButton.menu = UIMenu(children: menuGroups())
+        controller.refreshDrawingOptions()
+    }
+
+    func present<V: View>(_ view: V) {
+        let sheet = UIHostingController(rootView: view)
+        sheet.modalPresentationStyle = .pageSheet
+        sheet.preferredContentSize = CGSize(width: 510, height: 480)
+        controller.present(sheet, animated: true)
+    }
+
+    private func applyVisibility() {
+        canvas.alpha = visible ? 1 : 0
+        overlay.isHidden = !visible
+        touchView.isUserInteractionEnabled = ready && ((!tool.isPencilKit && visible) || tool == .cursor)
+        canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit
+    }
+
+    private func displayVectors() {
+        overlay.strokes = vectors + (draft.map { [$0] } ?? [])
+    }
+
+    private func cancelDraft() {
+        if draft != nil { send("draft") }
+        draft = nil
+        anchor = nil
+        displayVectors()
+    }
+
+    private func trackShape(phase: UITouch.Phase, location: CGPoint, type: UITouch.TouchType) {
+        guard ready, visible, let shape = shapes[tool],
+              type == .pencil || canvas.drawingPolicy == .anyInput else { return }
+        let size = canvas.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let p = CanvasInk.point(location, in: size)
+        if phase == .began { anchor = p; lastDraftSent = -.infinity }
+        if phase == .cancelled { cancelDraft(); return }
+        guard let anchor else { return }
+        let stroke = LiveInkStroke(points: [anchor, p], width: CanvasInk.width(currentStyle.width, in: size),
+                                   color: CanvasInk.color(color, opacity: currentStyle.opacity), shape: shape)
+        if phase == .ended {
+            cancelDraft()
+            if tool != .temporaryArrow, anchor != p, vectors.count + canvas.drawing.strokes.count < LiveInk.maximumStrokes {
+                replaceVectors(vectors + [stroke])
+            }
+            return
+        }
+        draft = stroke
+        displayVectors()
+        let now = CACurrentMediaTime()
+        if now - lastDraftSent >= 1 / 20 {
+            send("draft", stroke: stroke)
+            lastDraftSent = now
+        }
+    }
+
+    private func menuGroups() -> [UIMenuElement] {
+        StudioMenuSection.allCases.compactMap { section in
+            let items = features.flatMap { $0.items(in: section) }
+            return items.isEmpty ? nil : UIMenu(title: section.title, children: items)
+        }
+    }
+
+    private func configureToolbar() {
+        let parent = controller.view!
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.backgroundColor = .secondarySystemBackground
+        scroll.layer.cornerRadius = 17
+        scroll.layer.cornerCurve = .continuous
+        scroll.accessibilityIdentifier = "studioToolbar"
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        parent.addSubview(scroll)
+        toolbar.spacing = 2
+        toolbar.alignment = .center
+        toolbar.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(toolbar)
+        let safe = parent.safeAreaLayoutGuide
+        let width = scroll.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: 12)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            scroll.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -3),
+            scroll.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -12),
+            width, scroll.heightAnchor.constraint(equalToConstant: 48),
+            toolbar.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 6),
+            toolbar.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -6),
+            toolbar.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            toolbar.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            toolbar.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+        ])
+    }
+
+    private func rebuildToolbar() {
+        for item in [.pen, .marker, .eraser] + features.flatMap(\.tools) where toolButtons[item] == nil {
+            let button = UIButton(type: .system)
+            button.setImage(UIImage(systemName: item.symbol) ?? UIImage(systemName: "pencil.tip"), for: .normal)
+            button.accessibilityLabel = item.title
+            button.accessibilityIdentifier = "studio." + item.rawValue
+            button.layer.cornerRadius = 10
+            button.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
+            toolButtons[item] = button
+            addButton(button)
+        }
+        for button in features.flatMap({ $0.toolbarButtons() }) { addButton(button) }
+        menuButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        menuButton.accessibilityLabel = "Canvas tools and settings"
+        menuButton.showsMenuAsPrimaryAction = true
+        addButton(menuButton)
+    }
+
+    private func addButton(_ button: UIButton) {
+        toolbar.addArrangedSubview(button)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44)
+        ])
+    }
+}
+
+@MainActor
+final class StudioInkView: UIView {
+    var strokes: [LiveInkStroke] = [] { didSet { setNeedsDisplay() } }
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isOpaque = false
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        LiveInkRenderer.draw(strokes, in: context, size: bounds.size)
+    }
+}
+
+@MainActor
+final class StudioTouchView: UIView {
+    var changed: ((UITouch.Phase, CGPoint, UITouch.TouchType) -> Void)?
+    private var primary: UITouch?
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard primary == nil, let first = touches.first else { return }
+        primary = first
+        changed?(.began, first.location(in: self), first.type)
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { deliver(touches, .moved) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { deliver(touches, .ended) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { deliver(touches, .cancelled) }
+    private func deliver(_ touches: Set<UITouch>, _ phase: UITouch.Phase) {
+        guard let touch = primary, touches.contains(touch) else { return }
+        changed?(phase, touch.location(in: self), touch.type)
+        if phase == .ended || phase == .cancelled { primary = nil }
+    }
+}

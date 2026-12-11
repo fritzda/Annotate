@@ -1,0 +1,52 @@
+import AppKit
+
+@MainActor
+protocol LiveStudioMacFeature: AnyObject {
+    init(studio: LiveStudioMac)
+    func receive(_ command: LiveStudioCommand) -> Bool
+    func displayChanged()
+}
+
+extension LiveStudioMacFeature {
+    func receive(_ command: LiveStudioCommand) -> Bool { false }
+    func displayChanged() {}
+}
+
+@MainActor
+final class LiveStudioMac {
+    unowned let host: HostWindow
+    private(set) weak var link: LiveLink?
+    private var features: [any LiveStudioMacFeature] = []
+
+    init(host: HostWindow) {
+        self.host = host
+        features = LiveStudioMacFeatures.types.map { $0.init(studio: self) }
+        host.onStudioControl = { [weak self] data, _ in
+            guard let self, let command = LiveStudioCommand.read(data, epoch: self.host.activeDisplayEpoch),
+                  self.host.activeScreen != nil else { return false }
+            if command.kind == "studio.draft" {
+                self.host.activeOverlay?.showDraft(command.stroke)
+                return true
+            }
+            return self.features.contains { $0.receive(command) }
+        }
+        host.onStudioDisplayChange = { [weak self] _, link in
+            guard let self else { return }
+            self.link = link
+            self.host.activeOverlay?.showDraft(nil)
+            for feature in self.features { feature.displayChanged() }
+        }
+    }
+
+    func send(_ kind: String, flag: Bool? = nil, payload: Data? = nil) {
+        guard let epoch = host.activeDisplayEpoch, let link,
+              let bytes = try? JSONEncoder().encode(LiveStudioCommand(kind: "studio." + kind, epoch: epoch,
+                                                                      flag: flag, payload: payload)) else { return }
+        link.sendControl(bytes)
+    }
+}
+
+@MainActor
+enum LiveStudioMacFeatures {
+    static let types: [any LiveStudioMacFeature.Type] = []
+}

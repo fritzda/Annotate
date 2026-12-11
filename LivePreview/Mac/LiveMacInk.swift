@@ -5,6 +5,10 @@ final class LiveMacInk {
     private let window: NSPanel
     private let ink: InkView
 
+    private var committed = LiveInk(strokes: [])
+    private var draft: LiveInkStroke?
+    private var visible = true
+
     init(screen: NSScreen) {
         let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
@@ -24,14 +28,30 @@ final class LiveMacInk {
     }
 
     func show(_ snapshot: LiveInk) {
-        ink.snapshot = snapshot
-        if snapshot.strokes.isEmpty { window.orderOut(nil) }
+        committed = snapshot
+        refresh()
+    }
+
+    func showDraft(_ stroke: LiveInkStroke?) {
+        draft = stroke
+        refresh()
+    }
+
+    func setVisible(_ value: Bool) {
+        visible = value
+        refresh()
+    }
+
+    private func refresh() {
+        ink.snapshot = LiveInk(strokes: committed.strokes + (draft.map { [$0] } ?? []))
+        if !visible || ink.snapshot.strokes.isEmpty { window.orderOut(nil) }
         else if !window.isVisible { window.orderFrontRegardless() }
     }
 
     func close() {
-        window.orderOut(nil)
-        ink.snapshot = LiveInk(strokes: [])
+        committed = LiveInk(strokes: [])
+        draft = nil
+        refresh()
     }
 
     private final class InkView: NSView {
@@ -43,28 +63,7 @@ final class LiveMacInk {
             NSColor.clear.setFill()
             dirtyRect.fill(using: .copy)
             guard let graphics = NSGraphicsContext.current?.cgContext else { return }
-            graphics.setLineCap(.round)
-            graphics.setLineJoin(.round)
-            for stroke in snapshot.strokes {
-                guard let first = stroke.points.first else { continue }
-                let rgba = stroke.color
-                let color = NSColor(srgbRed: rgba[0], green: rgba[1], blue: rgba[2], alpha: rgba[3]).cgColor
-                let width = max(0.5, bounds.width * stroke.width)
-                let start = CGPoint(x: first.x * bounds.width, y: first.y * bounds.height)
-                if stroke.points.count == 1 {
-                    graphics.setFillColor(color)
-                    graphics.fillEllipse(in: CGRect(x: start.x - width/2, y: start.y - width/2, width: width, height: width))
-                    continue
-                }
-                graphics.setStrokeColor(color)
-                graphics.setLineWidth(width)
-                graphics.beginPath()
-                graphics.move(to: start)
-                for point in stroke.points.dropFirst() {
-                    graphics.addLine(to: CGPoint(x: point.x * bounds.width, y: point.y * bounds.height))
-                }
-                graphics.strokePath()
-            }
+            LiveInkRenderer.draw(snapshot.strokes, in: graphics, size: bounds.size)
         }
     }
 }

@@ -21,6 +21,7 @@ final class LiveLink {
     private struct Record {
         let type: UInt8
         let data: Data
+        let ordered: Bool
     }
     private var pending: [Record] = []
     private var receiveBuffer = Data()
@@ -94,23 +95,28 @@ final class LiveLink {
     /// Replacements can coalesce until a reliable command establishes an ordering boundary.
     func sendLatest(type: UInt8, data: Data) {
         guard !closed, ending == nil, (1...3).contains(type), Self.valid(data.count, type: type, sender: role) else { return }
-        enqueue(type: type, data: data)
+        enqueue(type: type, data: data, ordered: false)
     }
 
     /// Selection, document commands and click transitions must arrive once, in order.
     func sendControl(_ data: Data) {
         guard !closed, ending == nil, Self.valid(data.count, type: 7, sender: role) else { return }
-        enqueue(type: 7, data: data)
+        enqueue(type: 7, data: data, ordered: true)
     }
 
-    private func enqueue(type: UInt8, data: Data) {
+    func sendInkCommit(_ data: Data) {
+        guard !closed, ending == nil, Self.valid(data.count, type: 2, sender: role) else { return }
+        enqueue(type: 2, data: data, ordered: true)
+    }
+
+    private func enqueue(type: UInt8, data: Data, ordered: Bool) {
         guard sending else {
             send(type: type, data: data)
             return
         }
-        let record = Record(type: type, data: data)
-        if type != 7 {
-            let boundary = pending.lastIndex { $0.type == 7 }.map { $0 + 1 } ?? 0
+        let record = Record(type: type, data: data, ordered: ordered)
+        if !ordered {
+            let boundary = pending.lastIndex { $0.ordered }.map { $0 + 1 } ?? 0
             if let prior = pending[boundary...].firstIndex(where: { $0.type == type }) {
                 pending.remove(at: prior)
             }
