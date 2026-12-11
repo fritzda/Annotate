@@ -5,12 +5,15 @@ import Security
 @MainActor
 final class LiveListener {
     var onDiagnostic: ((String) -> Void)?
-    private enum Phase { case idle, starting, offered, initialHandshake, connected, paused, resumeHandshake, stopped }
+    private enum Phase { case idle, starting, offered, initialHandshake, connected, paused, resumeHandshake, remembered, stopped }
+    var allowsRememberedReturn: (() -> Bool)?
+    var resumeDuration: Duration = .seconds(60)
     private let listener: NWListener
     private let destination: ProbeInvitation.Destination
     private let pin: Data
     private var cable: LiveMacCableTransport?
     private var phase = Phase.idle
+    var hasStopped: Bool { phase == .stopped }
     private var listenerReady = false
     private var registered = false
     private var credential: ProbeInvitation?
@@ -105,10 +108,7 @@ final class LiveListener {
             }
         }
         listener.start(queue: .main)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
-            guard let self, self.phase == .starting || self.phase == .offered else { return }
-            self.fail("The private invitation expired.")
-        }
+        armOfferExpiry(after: .seconds(180))
     }
 
     private func offerIfReady() {
@@ -131,18 +131,52 @@ final class LiveListener {
         ProbeInvitation(destination: destination, port: port, pin: pin, token: ProbeInvitation.randomBytes())
     }
 
+    /// Called only after the dedicated pairing channel authenticated the remembered iPad.
+    func invitationForRememberedPeer() -> ProbeInvitation? {
+        guard allowsRememberedReturn?() == true, phase == .offered || phase == .paused || phase == .remembered,
+              let port = listener.port else { return nil }
+        let fresh = nextInvitation(port: cable == nil ? port : ProbeInvitation.cablePort)
+        credential = fresh
+        phase = .offered
+        resumeDeadline = nil
+        armOfferExpiry(after: .seconds(30))
+        return fresh
+    }
+
+    private func armOfferExpiry(after delay: Duration) {
+        expiryTask?.cancel()
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self else { return }
+            if phase == .starting { fail("The local listener did not start.") }
+            else if phase == .offered || phase == .initialHandshake { expireTicket("The private invitation expired.") }
+        }
+    }
+
+    private func expireTicket(_ message: String) {
+        guard allowsRememberedReturn?() == true else { fail(message); return }
+        // Destroy the old bearer ticket while retaining only the Mac's locally approved grant.
+        phase = .remembered
+        attempt = nil
+        credential = nil
+        resumeDeadline = nil
+        challenge?.cancel()
+        challenge = nil
+        onDiagnostic?("Waiting for the remembered iPad to authenticate again")
+    }
+
     /// Only the owner of the active, locally authorized sharing session opens this window.
     @discardableResult
     func beginResumeWindow() -> Bool {
         if phase == .paused || phase == .resumeHandshake { return windowIsOpen() }
         guard phase == .connected, credential != nil else { return false }
         phase = .paused
-        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let deadline = ContinuousClock.now.advanced(by: resumeDuration)
         resumeDeadline = deadline
         expiryTask = Task { [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard let self, self.resumeDeadline == deadline else { return }
-            self.fail("The iPad did not return within 60 seconds. Sharing stopped.")
+            self.expireTicket("The iPad did not return within 60 seconds. Sharing stopped.")
         }
         let previous = link
         link = nil
@@ -155,7 +189,7 @@ final class LiveListener {
     private func windowIsOpen() -> Bool {
         guard let resumeDeadline else { return false }
         guard ContinuousClock.now < resumeDeadline else {
-            fail("The iPad did not return within 60 seconds. Sharing stopped.")
+            expireTicket("The iPad did not return within 60 seconds. Sharing stopped.")
             return false
         }
         return true
@@ -179,7 +213,7 @@ final class LiveListener {
                 guard self.windowIsOpen() else { return }
                 self.phase = .paused
                 self.onDiagnostic?("Resume candidate did not authenticate")
-            } else { self.fail(error.description) }
+            } else { self.expireTicket(error.description) }
         }
         challenge = peer
         onDiagnostic?("Received a connection; checking TLS")
@@ -226,6 +260,7 @@ final class LiveListener {
         onReady = nil
         onError = nil
         onDiagnostic = nil
+        allowsRememberedReturn = nil
         cable?.stop()
         cable = nil
         listener.cancel()

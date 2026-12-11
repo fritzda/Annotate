@@ -11,5 +11,5 @@
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSScreenCaptureUsageDescription</key><string>Share the selected display with your paired iPad so you can draw on it.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Send live video and receive Pencil annotations from your paired iPad over your local network.</string>
-<key>NSBonjourServices</key><array><string>_annotatelive._tcp</string></array>
+<key>NSBonjourServices</key><array><string>_annotatelive._tcp</string><string>_annotatepair._tcp</string></array>
 </dict></plist>
