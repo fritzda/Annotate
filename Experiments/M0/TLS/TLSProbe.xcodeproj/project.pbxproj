@@ -1,0 +1,108 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 77;
+    objects = {
+        E00000000000000000000001 /* Project */ = {
+            isa = PBXProject;
+            attributes = { LastUpgradeCheck = 1600; };
+            buildConfigurationList = E00000000000000000000011;
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = E00000000000000000000002;
+            preferredProjectObjectVersion = 77;
+            productRefGroup = E00000000000000000000004;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (E00000000000000000000007 /* TLSProbe */);
+        };
+        E00000000000000000000002 /* Main group */ = {
+            isa = PBXGroup;
+            children = (E00000000000000000000003, E00000000000000000000005, E00000000000000000000004);
+            sourceTree = "<group>";
+        };
+        E00000000000000000000003 /* Device */ = {
+            isa = PBXFileSystemSynchronizedRootGroup;
+            path = Device;
+            sourceTree = "<group>";
+        };
+        E00000000000000000000004 /* Products */ = {
+            isa = PBXGroup;
+            children = (E00000000000000000000006);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        E00000000000000000000005 /* Device.xcconfig */ = {
+            isa = PBXFileReference;
+            lastKnownFileType = text.xcconfig;
+            path = Device.xcconfig;
+            sourceTree = "<group>";
+        };
+        E00000000000000000000006 /* TLSProbe.app */ = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.application;
+            path = TLSProbe.app;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        E00000000000000000000007 /* TLSProbe */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = E00000000000000000000012;
+            buildPhases = (E00000000000000000000008, E00000000000000000000009);
+            buildRules = ();
+            dependencies = ();
+            fileSystemSynchronizedGroups = (E00000000000000000000003);
+            name = TLSProbe;
+            productName = TLSProbe;
+            productReference = E00000000000000000000006;
+            productType = "com.apple.product-type.application";
+        };
+        E00000000000000000000008 /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        E00000000000000000000009 /* Resources */ = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        E00000000000000000000011 /* Project configurations */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (E00000000000000000000013, E00000000000000000000014);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        E00000000000000000000012 /* Target configurations */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (E00000000000000000000015, E00000000000000000000016);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        E00000000000000000000013 = {
+            isa = XCBuildConfiguration;
+            buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+            name = Debug;
+        };
+        E00000000000000000000014 = {
+            isa = XCBuildConfiguration;
+            buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-O"; };
+            name = Release;
+        };
+        E00000000000000000000015 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = E00000000000000000000005;
+            buildSettings = {};
+            name = Debug;
+        };
+        E00000000000000000000016 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = E00000000000000000000005;
+            buildSettings = {};
+            name = Release;
+        };
+    };
+    rootObject = E00000000000000000000001;
+}

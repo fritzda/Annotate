@@ -24,6 +24,8 @@
 
 ## Platform and operating constraints
 
+The owner selected the M4 Mac and A16 iPad as the primary feasibility pair. The attached devices report macOS 26.7.3 and iPadOS 26.6.1. Compatibility claims for older systems require their own evidence. [Physical run and results](research/M0-device-feasibility.md)
+
 - Recommend macOS 14+ on Apple silicon and iPadOS 17+. M4 is the reference performance host. The installed Padmote Host also ships an Intel slice. Preserve the existing Mac build’s architecture support where practical. Qualifying Intel capture, encoding and controls requires a separate hardware run and an owner decision on release coverage. The iPad donor’s iPadOS 18 tool-picker calls need a 17-compatible toolbar/picker path. [Build baseline](research/BASELINE.md) · [Installed host architectures](research/PADMOTE_HOST.md) · [Apple PencilKit changes](https://developer.apple.com/videos/play/wwdc2024/10214/) · [Competitor floors](https://padmote.com/support)
 - Primary usage is local, offline and account-free. One active iPad and one live display stream per Mac. A grant may include several named displays. Slides, keys, capture grants and the identity of other monitors belong to the Mac user.
 - After reconnect, re-use a preview grant only on the same unlocked host, peer, display and valid geometry within 60 seconds. End capture immediately on loss. Restoring disk-saved annotation vectors after a restart requires fresh authorization. Screen frames, captured redaction samples and desktop thumbnails are excluded from autosave. Classification and deletion controls are in the security spec.

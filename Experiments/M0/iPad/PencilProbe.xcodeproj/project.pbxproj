@@ -1,0 +1,118 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A00000000000000000000001 /* Project */ = {
+			isa = PBXProject;
+			attributes = { LastUpgradeCheck = 1600; };
+			buildConfigurationList = A00000000000000000000011;
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = A00000000000000000000002;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A00000000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A00000000000000000000007 /* PencilProbe */);
+		};
+		A00000000000000000000002 /* Main group */ = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000003 /* Sources */,
+				A0000000000000000000000A /* Resources */,
+				A00000000000000000000005 /* Probe.xcconfig */,
+				A00000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000003 /* Sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (A00000000000000000000006 /* PencilProbe.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000005 /* Probe.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = Probe.xcconfig;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000006 /* PencilProbe.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			path = PencilProbe.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A00000000000000000000007 /* PencilProbe */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000012;
+			buildPhases = (A00000000000000000000008 /* Sources */, A00000000000000000000009 /* Resources */);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (A00000000000000000000003 /* Sources */, A0000000000000000000000A /* Resources */);
+			name = PencilProbe;
+			productName = PencilProbe;
+			productReference = A00000000000000000000006;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0000000000000000000000A /* Resources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000011 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A00000000000000000000013, A00000000000000000000014);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000012 /* Target configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A00000000000000000000015, A00000000000000000000016);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000013 /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+			name = Debug;
+		};
+		A00000000000000000000014 /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-O"; };
+			name = Release;
+		};
+		A00000000000000000000015 /* Target Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A00000000000000000000005;
+			buildSettings = {};
+			name = Debug;
+		};
+		A00000000000000000000016 /* Target Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A00000000000000000000005;
+			buildSettings = {};
+			name = Release;
+		};
+	};
+	rootObject = A00000000000000000000001 /* Project */;
+}

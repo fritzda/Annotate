@@ -1,6 +1,6 @@
 # Implementation plan
 
-**Awaiting owner approval.** Deliver a live, usable view of a selected Mac display on iPad, then close the Padmote feature scorecard. Milestones below are independently reviewable increments. The build baseline is the only completed engineering work. All integrated product tasks are open. [Product scope](PRODUCT_SPEC.md) · [Architecture](ARCHITECTURE.md) · [Protocol](PROTOCOL_SPEC.md) · [Parity acceptance](PADMOTE_PARITY.md)
+**M0 feasibility authorized December 11, 2026.** Deliver a live, usable view of a selected Mac display on iPad, then close the Padmote feature scorecard. Milestones below are independently reviewable increments. The M0 runs use isolated probes outside the product targets. The owner selected an M4 Mac and A16 iPad. [Device results and outstanding tests](research/M0-device-feasibility.md) [Product scope](PRODUCT_SPEC.md) · [Architecture](ARCHITECTURE.md) · [Protocol](PROTOCOL_SPEC.md) · [Parity acceptance](PADMOTE_PARITY.md)
 
 ## Sequence and ownership
 
@@ -42,7 +42,7 @@ The proposed repository layout keeps the existing Mac app and tests in `Annotate
 
 For M0.3 cable feasibility, test a routable cabled connection available to ordinary signed apps. The inspected commercial helper also contains USB-multiplexing identifiers. Evaluate the support, licensing, opening direction, stable peer binding and distribution implications of a host-mediated transport separately. Keep its choice open pending a clean-device test. [Installed host evidence](research/PADMOTE_HOST.md)
 
-**Exit and risk:** run the 14.0/14.1 capture path on a Sonoma-compatible M1/M2 Mac alongside the current M4 reference. Verify explicit display and own-app exclusion under standard Screen Recording authorization, and safe failure for an insufficient picker grant. Gate 14.2 menu-bar and 15.2 display-inspection properties separately. Validate no protected pixels and a receiver’s actual full-display capture before relying on overlay behavior. A failed floor, TLS or safe filter experiment reopens its ADR. [Physical and protocol tests](TEST_PLAN.md)
+**Exit and risk.** Use the M4 and A16 for this run. Before claiming deployment-floor support, repeat the 14.0/14.1 capture path on a Sonoma-compatible M1/M2 Mac and the picker and TLS paths on iPadOS 17. Verify explicit display and own-app exclusion under standard Screen Recording authorization, and safe failure for an insufficient picker grant. Gate 14.2 menu-bar and 15.2 display-inspection properties separately. Validate no protected pixels and a receiver’s actual full-display capture before relying on overlay behavior. A failed floor, TLS or safe filter experiment reopens its ADR. [Physical and protocol tests](TEST_PLAN.md)
 
 ## M1 — Get two drawing sources through one Mac document
 

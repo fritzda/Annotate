@@ -1,6 +1,6 @@
 # Native iPad annotation for Mac
 
-**Planning report · December 11, 2026 · awaiting owner approval**
+**Planning report · December 11, 2026 · M0 feasibility authorized**
 
 Build a native iPad surface that shows the selected Mac display live and lets the presenter draw directly on it. The product should match Padmote’s drawing, toolbar, guides, presentation, cursor and connection workflows. The decisive demonstration is a presenter marking a newly revealed detail while looking only at the iPad, as a meeting participant sees a single matching mark on the Mac share. [Product specification](PRODUCT_SPEC.md) · [Reference features and acceptance tests](PADMOTE_PARITY.md)
 
@@ -12,7 +12,7 @@ Start with a reversible, in-memory bridge. The first usable milestone adds authe
 
 ## Evidence and feasibility
 
-The fork and Annotate upstream were identical at `0210809`. Native iPad Overlay was inspected at `3f2c0ef`. On an Apple M4, **all three native upstream targets built** and **all 1,320 Annotate XCTest tests passed**. The iPad donor has no native test target. Compiling it with iPadOS 17 as the floor failed on iPadOS 18-only PencilKit APIs. A 17-compatible picker/toolbar path is required to match Padmote’s stated platform coverage. No integrated product, device latency, real meeting visibility or cable transport has yet been demonstrated. [Build evidence](research/BASELINE.md) · [Padmote platform requirements](https://padmote.com/support)
+The fork and Annotate upstream were identical at `0210809`. Native iPad Overlay was inspected at `3f2c0ef`. On an Apple M4, **all three native upstream targets built** and **all 1,320 Annotate XCTest tests passed**. The iPad donor has no native test target. Compiling it with iPadOS 17 as the floor failed on iPadOS 18-only PencilKit APIs. A 17-compatible picker/toolbar path is required to match Padmote’s stated platform coverage. Subsequent signed M4 and A16 runs verified selected-display capture and host exclusion, hardware H.264, finger and Pencil input, pinned Wi-Fi and the published pairing vector. Live desktop delivery, device latency, meeting visibility and cable-only app transport remain open. [Signed-device results](research/M0-device-feasibility.md) [Build evidence](research/BASELINE.md) · [Padmote platform requirements](https://padmote.com/support)
 
 | Milestone | Observable result |
 | --- | --- |
@@ -32,7 +32,7 @@ The installed Padmote Mac helper is version 1.0.5 (build 65). Its native network
 
 On the reference LAN, target P95 of 25 ms from Pencil to local ink, 50 ms to Mac ink and 100 ms from Mac display change to iPad video. The test plan separates those measurements, state recovery, energy and physical accuracy from participant-visible sharing. The highest release risks are protected pixels/vectors reaching the iPad, a wrong-app control event, unsupported cable-only networking, differing receiver capture modes and the older iPadOS floor. [Test plan](TEST_PLAN.md) · [Risk owners, experiments and unresolved questions](RISKS_AND_OPEN_QUESTIONS.md)
 
-The independent architecture and plan review is complete. It led to concrete corrections for cross-display undo, protected output, static slide updates and the order of the first networked milestone. Approve the Annotate-host architecture, the live-preview-first sequence, macOS 14 on Apple silicon and iPadOS 17 as the initial qualification targets, and the full parity scorecard before starting implementation. The proposed distribution path starts with personal signed installs. Physical validation of USB, gesture support, six-digit enrollment, power and sharing remains part of that plan. [Security and distribution](SECURITY.md) · [Mac and iPad wireframes](UX_SPEC.md) · [Independent technical review](research/I-independent-review.md)
+The independent architecture and plan review is complete. It led to concrete corrections for cross-display undo, protected output, static slide updates and the order of the first networked milestone. The owner authorized the M0 feasibility experiments and selected the M4 Mac and A16 iPad for this run. CoreDevice reports iPadOS 26.6.1 on the attached tablet. The deployment-floor checks remain separately identified. [M0 device results](research/M0-device-feasibility.md) The proposed distribution path starts with personal signed installs. Physical validation of USB, gesture support, six-digit enrollment, power and sharing remains part of that plan. [Security and distribution](SECURITY.md) · [Mac and iPad wireframes](UX_SPEC.md) · [Independent technical review](research/I-independent-review.md)
 
 ## Research index
 

@@ -1,0 +1,108 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 77;
+    objects = {
+        F00000000000000000000001 /* Project */ = {
+            isa = PBXProject;
+            attributes = { LastUpgradeCheck = 1600; };
+            buildConfigurationList = F00000000000000000000011;
+            developmentRegion = en;
+            knownRegions = (en, Base);
+            mainGroup = F00000000000000000000002;
+            preferredProjectObjectVersion = 77;
+            productRefGroup = F00000000000000000000004;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (F00000000000000000000007 /* PairingProbe */);
+        };
+        F00000000000000000000002 /* Main group */ = {
+            isa = PBXGroup;
+            children = (F00000000000000000000003, F00000000000000000000005, F00000000000000000000004);
+            sourceTree = "<group>";
+        };
+        F00000000000000000000003 /* Device */ = {
+            isa = PBXFileSystemSynchronizedRootGroup;
+            path = Device;
+            sourceTree = "<group>";
+        };
+        F00000000000000000000004 /* Products */ = {
+            isa = PBXGroup;
+            children = (F00000000000000000000006);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        F00000000000000000000005 /* Device.xcconfig */ = {
+            isa = PBXFileReference;
+            lastKnownFileType = text.xcconfig;
+            path = Device.xcconfig;
+            sourceTree = "<group>";
+        };
+        F00000000000000000000006 /* PairingProbe.app */ = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.application;
+            path = PairingProbe.app;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        F00000000000000000000007 /* PairingProbe */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = F00000000000000000000012;
+            buildPhases = (F00000000000000000000008, F00000000000000000000009);
+            buildRules = ();
+            dependencies = ();
+            fileSystemSynchronizedGroups = (F00000000000000000000003);
+            name = PairingProbe;
+            productName = PairingProbe;
+            productReference = F00000000000000000000006;
+            productType = "com.apple.product-type.application";
+        };
+        F00000000000000000000008 /* Sources */ = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        F00000000000000000000009 /* Resources */ = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        F00000000000000000000011 /* Project configurations */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (F00000000000000000000013, F00000000000000000000014);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        F00000000000000000000012 /* Target configurations */ = {
+            isa = XCConfigurationList;
+            buildConfigurations = (F00000000000000000000015, F00000000000000000000016);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        F00000000000000000000013 = {
+            isa = XCBuildConfiguration;
+            buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+            name = Debug;
+        };
+        F00000000000000000000014 = {
+            isa = XCBuildConfiguration;
+            buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-O"; };
+            name = Release;
+        };
+        F00000000000000000000015 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = F00000000000000000000005;
+            buildSettings = {};
+            name = Debug;
+        };
+        F00000000000000000000016 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = F00000000000000000000005;
+            buildSettings = {};
+            name = Release;
+        };
+    };
+    rootObject = F00000000000000000000001;
+}
