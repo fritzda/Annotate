@@ -1,5 +1,4 @@
 import AppKit
-import ColorSync
 import Network
 
 private struct HostReport: Codable {
@@ -19,43 +18,15 @@ private struct TabletInvitation: Encodable {
     let invitation: String
 }
 
-/// The display and coordinate space approved by the local user for this run.
-private struct HostDisplayGrant: Equatable {
-    let id: CGDirectDisplayID
-    let uuid: String
-    let mode: Int32
-    let frame: CGRect
-    let quartzBounds: CGRect
-    let pixels: CGSize
-    let backingScale: CGFloat
-    let rotation: Double
+private enum HostConnectionRoute: Int, CaseIterable {
+    case local, nearby, cable
 
-    @MainActor
-    static func screenID(_ screen: NSScreen) -> CGDirectDisplayID? {
-        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-    }
-
-    @MainActor
-    static func current(_ id: CGDirectDisplayID) -> (grant: Self, screen: NSScreen)? {
-        guard CGDisplayIsActive(id) != 0, CGDisplayIsOnline(id) != 0, CGDisplayIsAsleep(id) == 0,
-              CGDisplayIsInMirrorSet(id) == 0,
-              let screen = NSScreen.screens.first(where: { screenID($0) == id }),
-              let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
-              let mode = CGDisplayCopyDisplayMode(id) else { return nil }
-        let grant = Self(id: id, uuid: CFUUIDCreateString(nil, uuid) as String, mode: mode.ioDisplayModeID,
-                         frame: screen.frame, quartzBounds: CGDisplayBounds(id),
-                         pixels: CGSize(width: mode.pixelWidth, height: mode.pixelHeight),
-                         backingScale: screen.backingScaleFactor, rotation: CGDisplayRotation(id))
-        return (grant, screen)
-    }
-
-    @MainActor
-    func authorizedScreen() -> NSScreen? {
-        guard CGPreflightScreenCaptureAccess(), let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-              session[kCGSessionOnConsoleKey as String] as? Bool == true,
-              session["CGSSessionScreenIsLocked"] as? Bool != true,
-              let current = Self.current(id), current.grant == self else { return nil }
-        return current.screen
+    var title: String {
+        switch self {
+        case .local: "Local Wi-Fi"
+        case .nearby: "Nearby Wi-Fi"
+        case .cable: "USB-C Cable"
+        }
     }
 }
 
@@ -71,18 +42,36 @@ private enum LiveMacApp {
 }
 
 @MainActor
-private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 540, height: 174),
+final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 213),
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
     private let displays = NSPopUpButton(frame: .zero, pullsDown: false)
     private let route = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let allowSwitching = NSButton(checkboxWithTitle: "Allow iPad to switch among these displays", target: nil, action: nil)
     private let text = NSTextField(wrappingLabelWithString: "Choose the Mac display to share with your iPad.")
     private let action = NSButton(title: "Share with iPad", target: nil, action: nil)
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private var screens: [CGDirectDisplayID] = []
+    private var screens = [HostDisplayGrant]()
     private var current: UUID?
     private var lastRun: UUID?
-    private var displayGrant: HostDisplayGrant?
+    private var documents = HostDisplaySession()
+    private var overlays = [UUID: LiveMacInk]()
+    private var identity: FixtureIdentity?
+    private var activeRoute: HostConnectionRoute?
+    private var routeCandidate: LiveListener?
+    private var routeAfterDrain: (() -> Void)?
+    private var candidateTimeout: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var listeningAddress: IPv4Address?
+    private var studio: LiveStudioMac?
+    var onStudioControl: ((Data, LiveLink) -> Bool)?
+    var onStudioDisplayChange: ((UUID?, LiveLink?) -> Void)?
+    var authorizedDisplays: [LiveDisplayDescriptor] { documents.catalog }
+    var activeDisplayHandle: UUID? { documents.selection }
+    var activeDisplayEpoch: UUID? { state == "live" ? documents.epoch : nil }
+    var activeScreen: NSScreen? { documents.active?.grant.authorizedScreen() }
+    var activeDrawing: LiveInk? { documents.active?.drawing }
+    var activeOverlay: LiveMacInk? { documents.selection.flatMap { overlays[$0] } }
     private var listener: LiveListener?
     private var link: LiveLink?
     private var peerGeneration: UUID?
@@ -91,7 +80,6 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var frameTask: Task<Void, Never>?
     private var frameFeed: AsyncStream<Data>.Continuation?
     private var pausedDisplayWatch: Task<Void, Never>?
-    private var ink: LiveMacInk?
     private var state = "idle"
     private var connectionPhase = "idle"
     private var capturePhase = "idle"
@@ -107,15 +95,25 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var invitationURL: URL { directory.appendingPathComponent("invitation.json") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        studio = LiveStudioMac(host: self)
         window.title = "Annotate Live"
         window.delegate = self
         window.isReleasedWhenClosed = false
         text.preferredMaxLayoutWidth = 384
-        route.addItems(withTitles: ["Local Wi-Fi", "Nearby Wi-Fi"])
+        displays.target = self
+        displays.action = #selector(macSelectedDisplay)
+        displays.setAccessibilityLabel("Mac display")
+        route.addItems(withTitles: HostConnectionRoute.allCases.map(\.title))
+        route.menu?.autoenablesItems = false
+        route.item(at: HostConnectionRoute.cable.rawValue)?.isEnabled = LiveMacCableTransport.isAvailable
+        route.target = self
+        route.action = #selector(macSelectedRoute)
+        allowSwitching.target = self
+        allowSwitching.action = #selector(changeDisplayAccess)
         route.setAccessibilityLabel("Connection")
         let controls = NSStackView(views: [displays, route, action])
         controls.spacing = 12
-        let stack = NSStackView(views: [controls, text])
+        let stack = NSStackView(views: [controls, allowSwitching, text])
         stack.alignment = .leading
         stack.orientation = .vertical
         stack.spacing = 16
@@ -149,13 +147,15 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
 
         let args = Array(CommandLine.arguments.dropFirst())
         if args.first == "--share" {
-            guard args.count == 4, let selected = UInt32(args[1]), let index = screens.firstIndex(of: selected),
+            guard args.count == 4, let selected = UInt32(args[1]), let index = screens.firstIndex(where: { $0.id == selected }),
                   let id = UUID(uuidString: args[3]) else {
                 text.stringValue = "The selected display or Wi-Fi address is unavailable. Choose a display to start again."
                 return
             }
             if args[2] == "nearby" {
                 route.selectItem(at: 1)
+            } else if args[2] == "usb" {
+                route.selectItem(at: HostConnectionRoute.cable.rawValue)
             } else if let address = IPv4Address(args[2]), ProbeInvitation.isPrivateLAN(address) {
                 wifiAddress = address
             } else {
@@ -174,23 +174,101 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
     func windowWillClose(_ notification: Notification) { finish("Sharing stopped on the Mac.") }
 
     private func listDisplays() {
-        let previous = displays.indexOfSelectedItem >= 0 && displays.indexOfSelectedItem < screens.count
-            ? screens[displays.indexOfSelectedItem] : nil
-        screens = []
-        displays.removeAllItems()
-        for screen in NSScreen.screens {
-            guard let id = HostDisplayGrant.screenID(screen) else { continue }
-            displays.addItem(withTitle: screen.localizedName + "  (" + String(Int(screen.frame.width)) + " × " + String(Int(screen.frame.height)) + ")")
-            screens.append(id)
+        let previous = selectedMacDisplay
+        screens = NSScreen.screens.compactMap(HostDisplayGrant.current)
+        let menu = NSMenu()
+        for (index, screen) in screens.enumerated() {
+            let sameName = screens.filter { $0.name == screen.name }.count > 1
+            let name = sameName ? "\(screen.name) (\(index + 1))" : screen.name
+            let item = NSMenuItem(title: "\(name)  (\(Int(screen.frame.width)) × \(Int(screen.frame.height)))",
+                                  action: nil, keyEquivalent: "")
+            item.representedObject = NSNumber(value: screen.id)
+            menu.addItem(item)
         }
-        if let previous, let index = screens.firstIndex(of: previous) { displays.selectItem(at: index) }
+        displays.menu = menu
+        if let selected = documents.active?.grant ?? previous, let index = screens.firstIndex(of: selected) {
+            displays.selectItem(at: index)
+        } else if current != nil {
+            displays.select(nil)
+        } else if !screens.isEmpty {
+            displays.selectItem(at: 0)
+        }
     }
 
     @objc private func displayChanged(_ notification: Notification) {
-        if let displayGrant, displayGrant.authorizedScreen() == nil {
-            finish("The shared display or its permission changed. Choose it again to share.")
-        }
+        let previous = documents.selection
         listDisplays()
+        guard current != nil else { return }
+        guard HostDisplayGrant.canShare else { finish("Screen sharing permission or the Mac session changed."); return }
+        let invalid = documents.reconcile(attached: screens)
+        for handle in invalid { overlays.removeValue(forKey: handle)?.close() }
+        if let previous, invalid.contains(previous) {
+            stopMedia()
+            if state == "paused" { finish("The shared display changed while the iPad was away."); return }
+            publishDisplay(.suspended)
+            setState("suspended", "The shared display changed. Choose a display to continue.")
+        }
+        if !invalid.isEmpty { publishDisplay(.catalog(documents.catalog)) }
+    }
+
+    private var selectedMacDisplay: HostDisplayGrant? {
+        guard let id = displays.selectedItem?.representedObject as? NSNumber else { return nil }
+        return screens.first { $0.id == id.uint32Value }
+    }
+
+    @objc private func macSelectedDisplay() {
+        guard current != nil, let chosen = selectedMacDisplay, chosen.authorizedScreen() != nil else { return }
+        let handle = documents.authorize(chosen)
+        selectAuthorizedDisplay(handle, limitToSelection: allowSwitching.state != .on)
+    }
+
+    @objc private func changeDisplayAccess() {
+        guard current != nil, HostDisplayGrant.canShare else { return }
+        if allowSwitching.state == .on {
+            approveAttachedDisplays()
+        } else {
+            documents.restrict(to: documents.selection)
+        }
+        publishDisplay(.catalog(documents.catalog))
+    }
+
+    /// Only an explicit Mac action can extend this list. Attaching another monitor cannot.
+    private func approveAttachedDisplays() {
+        for screen in screens where documents.catalog.count < 32 {
+            if screen.authorizedScreen() != nil { _ = documents.authorize(screen) }
+        }
+    }
+
+    func selectAuthorizedDisplay(_ handle: UUID, limitToSelection: Bool = false) {
+        guard current != nil, documents.catalog.contains(where: { $0.id == handle }) else { return }
+        stopMedia()
+        guard documents.select(handle), let grant = documents.active?.grant, grant.authorizedScreen() != nil else {
+            displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
+            return
+        }
+        if limitToSelection { documents.restrict(to: handle) }
+        if let index = screens.firstIndex(of: grant) { displays.selectItem(at: index) }
+        strokes = documents.active?.drawing.strokes.count ?? 0
+        if link != nil { announceDisplay() }
+        else { writeReport(force: true) }
+    }
+
+    func replaceActiveDrawing(_ drawing: LiveInk) {
+        guard drawing.isValid, activeScreen != nil else { return }
+        stopMedia()
+        documents.replaceActiveDrawing(drawing)
+        activeOverlay?.show(drawing)
+        strokes = drawing.strokes.count
+        documents.rotateEpoch()
+        if link != nil { announceDisplay() }
+    }
+
+    func clearAuthorizedDrawings(all: Bool) {
+        if all {
+            documents.clearAuthorizedDrawings()
+            for descriptor in documents.catalog { overlays[descriptor.id]?.show(LiveInk(strokes: [])) }
+        }
+        replaceActiveDrawing(LiveInk(strokes: []))
     }
 
     @objc private func toggle() {
@@ -214,9 +292,7 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
         lastWrite = .distantPast
         do {
             guard CGPreflightScreenCaptureAccess() else { throw ProbeFailure("Screen Recording access is required.") }
-            let index = displays.indexOfSelectedItem
-            guard screens.indices.contains(index), let selection = HostDisplayGrant.current(screens[index]),
-                  selection.grant.authorizedScreen() != nil
+            guard let selection = selectedMacDisplay, selection.authorizedScreen() != nil
             else { throw ProbeFailure("Choose an active, independently addressable display.") }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
@@ -233,135 +309,342 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
             var dir = directory
             try dir.setResourceValues(resource)
             guard let config = Bundle.main.path(forResource: "fixture", ofType: "cnf") else { throw ProbeFailure("Missing TLS configuration.") }
-            let certificate = try FixtureIdentity(config: config)
-            let server: LiveListener
-            if route.indexOfSelectedItem == 1 {
-                server = try LiveListener(peerToPeerIdentity: certificate.identity, pin: certificate.pin)
-            } else {
-                let address = try wifiAddress ?? HostInterface.localWiFi().address
-                server = try LiveListener(address: address, identity: certificate.identity, pin: certificate.pin)
-            }
-            server.onDiagnostic = { [weak self] event in
-                guard let self, current == id else { return }
-                connectionPhase = event
-                writeReport(force: true)
-            }
-            listener = server
-            displayGrant = selection.grant
-            displays.isEnabled = false
-            route.isEnabled = false
+            identity = try FixtureIdentity(config: config)
+            let handle = documents.authorize(selection)
+            documents.select(handle)
+            if allowSwitching.state == .on { approveAttachedDisplays() }
             action.title = "Stop Sharing"
             setState("waiting", "Waiting for your paired iPad.")
-            server.start(onInvitation: { [weak self] invitation in
-                guard let self, current == id else { return }
-                do {
-                    let bytes = try JSONEncoder().encode(TabletInvitation(runID: id.uuidString, invitation: invitation.text))
-                    try bytes.write(to: invitationURL, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: invitationURL.path)
-                } catch { finish("The private iPad invitation could not be created.", failed: true) }
-            }, onReady: { [weak self] peer in
-                guard let self, current == id else { peer.stop(); return }
-                try? FileManager.default.removeItem(at: invitationURL)
-                connected(peer, id: id)
-            }, onError: { [weak self] reason in
-                guard let self, current == id else { return }
-                finish(reason, failed: true)
-            })
+            guard let choice = HostConnectionRoute(rawValue: route.indexOfSelectedItem) else {
+                throw ProbeFailure("Choose a connection.")
+            }
+            try openRoute(choice, address: wifiAddress, replacing: false, id: id)
+            watchWiFi(id: id)
         } catch { finish(String(describing: error), failed: true) }
     }
 
+    @objc private func macSelectedRoute() {
+        guard let id = current, let choice = HostConnectionRoute(rawValue: route.indexOfSelectedItem),
+              routeCandidate == nil else { return }
+        if activeRoute == choice, state != "paused" { return }
+        do { try openRoute(choice, address: nil, replacing: link != nil || state == "paused", id: id) }
+        catch { routeFailed(String(describing: error)) }
+    }
+
+    private func watchWiFi(id: UUID) {
+        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                guard let self, self.current == id, self.activeRoute == .local, self.routeCandidate == nil,
+                      let previous = self.listeningAddress, let now = try? HostInterface.localWiFi().address,
+                      previous != now else { return }
+                if self.state == "paused" {
+                    self.text.stringValue = "The Wi-Fi address changed. Choose a connection to issue a fresh invitation."
+                    return
+                }
+                do { try self.openRoute(.local, address: now, replacing: self.link != nil, id: id) }
+                catch { self.routeFailed(String(describing: error)) }
+            }
+        }
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    private func openRoute(_ choice: HostConnectionRoute, address: IPv4Address?, replacing: Bool, id: UUID) throws {
+        guard let identity else { throw ProbeFailure("The sharing session has ended.") }
+        let server: LiveListener
+        let boundAddress: IPv4Address?
+        switch choice {
+        case .local:
+            let local = try address ?? HostInterface.localWiFi().address
+            server = try LiveListener(address: local, identity: identity.identity, pin: identity.pin)
+            boundAddress = local
+        case .nearby:
+            server = try LiveListener(peerToPeerIdentity: identity.identity, pin: identity.pin)
+            boundAddress = nil
+        case .cable:
+            server = try LiveListener(cableID: UUID(), identity: identity.identity, pin: identity.pin)
+            boundAddress = nil
+        }
+        if replacing {
+            routeCandidate = server
+            route.isEnabled = false
+            displays.isEnabled = false
+            text.stringValue = "Preparing \(choice.title)…"
+            candidateTimeout = Task { [weak self, weak server] in
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self, let server, self.routeCandidate === server else { return }
+                self.routeFailed("The iPad did not connect over \(choice.title) in time.")
+            }
+        } else {
+            let old = listener
+            listener = server
+            old?.stop()
+            try? FileManager.default.removeItem(at: invitationURL)
+            activeRoute = choice
+            listeningAddress = boundAddress
+        }
+        server.onDiagnostic = { [weak self, weak server] event in
+            guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
+            connectionPhase = event
+            writeReport(force: true)
+        }
+        server.start(onInvitation: { [weak self, weak server] invitation in
+            guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
+            do {
+                if routeCandidate === server, let link {
+                    let bytes = try LiveRouteHandoff.encode(invitation)
+                    stopMedia()
+                    setState("changingRoute", "Connecting the iPad over \(choice.title)…")
+                    link.sendControl(bytes)
+                } else {
+                    let bytes = try JSONEncoder().encode(TabletInvitation(runID: id.uuidString, invitation: invitation.text))
+                    try bytes.write(to: invitationURL, options: .atomic)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: invitationURL.path)
+                    text.stringValue = "Waiting for the iPad on \(choice.title)."
+                }
+            } catch {
+                if routeCandidate === server { routeFailed("A fresh route invitation could not be created.") }
+                else { finish("The private iPad invitation could not be created.", failed: true) }
+            }
+        }, onReady: { [weak self, weak server] peer in
+            guard let self, let server, current == id, listener === server || routeCandidate === server else {
+                peer.stop()
+                return
+            }
+            let adopt = { [weak self, weak server] in
+                guard let self, let server, current == id, listener === server || routeCandidate === server else {
+                    peer.stop()
+                    return
+                }
+                if routeCandidate === server {
+                    let old = listener
+                    routeCandidate = nil
+                    candidateTimeout?.cancel()
+                    candidateTimeout = nil
+                    listener = server
+                    detachPeer()?.stop()
+                    old?.stop()
+                } else if routeCandidate != nil {
+                    cancelRouteCandidate()
+                }
+                activeRoute = choice
+                listeningAddress = boundAddress
+                route.selectItem(at: choice.rawValue)
+                route.isEnabled = true
+                displays.isEnabled = true
+                try? FileManager.default.removeItem(at: invitationURL)
+                connected(peer, id: id)
+            }
+            // TCP ordering only covers one connection. Let the old link deliver its
+            // last committed drawing and pause before installing a newly proven peer.
+            if routeCandidate === server, link != nil, state == "changingRoute" { routeAfterDrain = adopt }
+            else { adopt() }
+        }, onError: { [weak self, weak server] reason in
+            guard let self, let server, current == id else { return }
+            if routeCandidate === server { routeFailed(reason) }
+            else if listener === server, routeCandidate == nil { finish(reason, failed: true) }
+        })
+    }
+
+    private func cancelRouteCandidate() {
+        let candidate = routeCandidate
+        routeCandidate = nil
+        routeAfterDrain = nil
+        candidateTimeout?.cancel()
+        candidateTimeout = nil
+        candidate?.stop()
+    }
+
+    private func routeFailed(_ reason: String) {
+        cancelRouteCandidate()
+        if let activeRoute { route.selectItem(at: activeRoute.rawValue) }
+        route.isEnabled = true
+        displays.isEnabled = true
+        if state == "changingRoute", link != nil {
+            documents.rotateEpoch()
+            announceDisplay()
+        }
+        text.stringValue = reason
+    }
+
     private func connected(_ peer: LiveLink, id: UUID) {
-        guard link == nil, state == "waiting" || state == "paused" else { peer.stop(); return }
-        guard let grant = displayGrant, let screen = grant.authorizedScreen() else {
+        guard current == id, link == nil else { peer.stop(); return }
+        guard HostDisplayGrant.canShare else {
             peer.stop()
-            finish("The shared display or its permission changed. Choose it again to share.", failed: true)
+            finish("Screen sharing permission or the Mac session changed.")
             return
         }
         pausedDisplayWatch?.cancel()
         pausedDisplayWatch = nil
+        if state == "paused" { resumeCount += 1 }
         let generation = UUID()
         peerGeneration = generation
-        if state == "paused" { resumeCount += 1 }
         link = peer
-        let overlay = ink ?? LiveMacInk(screen: screen)
-        ink = overlay
+        documents.rotateEpoch()
         peer.onClose = { [weak self] _ in
             guard let self, current == id, peerGeneration == generation else { return }
             pauseForReturn(id: id)
         }
         peer.onMessage = { [weak self] type, data in
             guard let self, current == id, peerGeneration == generation else { return }
-            if type == 5, data.isEmpty { pauseForReturn(id: id); return }
-            if type == 6, data.isEmpty { finish("Sharing stopped on the iPad."); return }
-            guard type == 2, let drawing = LiveInk.read(data) else {
+            if type == 5 { pauseForReturn(id: id); return }
+            if type == 6 { finish("Sharing stopped on the iPad."); return }
+            if type == 7 {
+                do {
+                    if let message = try LiveDisplayControl.decode(data) { try receiveDisplay(message) }
+                    else { _ = onStudioControl?(data, peer) }
+                } catch { finish("The iPad sent an invalid control.", failed: true) }
+                return
+            }
+            guard type == 2, let packet = LiveDisplayPacket.unwrap(data) else {
                 finish("The iPad sent an invalid drawing update.", failed: true); return
             }
-            guard state == "live" else { return }
-            overlay.show(drawing)
+            guard state == "live" || state == "changingRoute", documents.acceptsInk(epoch: packet.epoch) else { return }
+            guard activeScreen != nil else {
+                displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
+                return
+            }
+            guard let update = LiveDisplayInkUpdate.read(packet.payload) else {
+                finish("The iPad sent an invalid drawing update.", failed: true); return
+            }
+            if state == "changingRoute", update.isPreview { return }
+            activeOverlay?.show(update.ink)
             updates += 1
-            let changedCount = strokes != drawing.strokes.count
-            strokes = drawing.strokes.count
-            writeReport(force: changedCount)
+            if !update.isPreview {
+                let changedCount = strokes != update.ink.strokes.count
+                documents.replaceActiveDrawing(update.ink)
+                strokes = update.ink.strokes.count
+                writeReport(force: changedCount)
+            }
         }
+        peer.startReading()
+        announceDisplay()
+    }
+
+    private func publishDisplay(_ message: LiveDisplayControl) {
+        guard let link else { return }
+        do { link.sendControl(try message.encode()) }
+        catch { finish("The display update could not be sent.", failed: true) }
+    }
+
+    private func announceDisplay() {
+        guard link != nil else { return }
+        guard HostDisplayGrant.canShare else { finish("Screen sharing permission or the Mac session changed."); return }
+        let invalid = documents.reconcile(attached: NSScreen.screens.compactMap(HostDisplayGrant.current))
+        for handle in invalid { overlays.removeValue(forKey: handle)?.close() }
+        publishDisplay(.catalog(documents.catalog))
+        guard let doc = documents.active, doc.grant.authorizedScreen() != nil else {
+            publishDisplay(.awaitSelection(epoch: documents.epoch))
+            setState("suspended", "Choose an approved display to continue sharing.")
+            return
+        }
+        setState("switching", "Preparing \(doc.grant.name) for the iPad.")
+        publishDisplay(.activate(display: doc.descriptor.id, epoch: documents.epoch, ink: doc.drawing))
+    }
+
+    private func receiveDisplay(_ message: LiveDisplayControl) throws {
+        switch message {
+        case let .acknowledge(handle, epoch):
+            guard state == "switching", documents.acknowledge(display: handle, epoch: epoch) else { return }
+            startMedia(epoch: epoch)
+        case let .select(handle, epoch):
+            guard documents.epoch == epoch, state != "changingRoute" else { return }
+            guard documents.catalog.contains(where: { $0.id == handle }) else {
+                stopMedia()
+                documents.rotateEpoch()
+                announceDisplay()
+                return
+            }
+            selectAuthorizedDisplay(handle)
+        default: throw ProbeFailure("Unexpected display control direction.")
+        }
+    }
+
+    private func startMedia(epoch: UUID) {
+        guard let id = current, let generation = peerGeneration, let peer = link,
+              let doc = documents.active, let screen = doc.grant.authorizedScreen() else {
+            displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
+            return
+        }
+        let handle = doc.descriptor.id
+        let overlay = overlays[handle] ?? LiveMacInk(screen: screen)
+        overlays[handle] = overlay
+        overlay.show(doc.drawing)
         let source = LiveDisplayCapture()
         capture = source
         let (packets, writer) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
         frameFeed = writer
         frameTask = Task { [weak self] in
             for await packet in packets {
-                guard let self, current == id, peerGeneration == generation, !Task.isCancelled else { break }
-                if state != "live", grant.authorizedScreen() == nil {
-                    finish("The shared display changed before its first frame. Choose it again to share.", failed: true)
+                guard let self, current == id, peerGeneration == generation,
+                      documents.acceptsInk(epoch: epoch), !Task.isCancelled else { break }
+                if state != "live", doc.grant.authorizedScreen() == nil {
+                    displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
                     return
                 }
-                peer.sendLatest(type: 1, data: packet)
+                peer.sendLatest(type: 1, data: LiveDisplayPacket.wrap(packet, epoch: epoch))
                 frames += 1
-                if state != "live" { setState("live", "Sharing " + screen.localizedName + " with your iPad. Draw with Apple Pencil.") }
-                else { writeReport() }
+                if state != "live" {
+                    setState("live", "Sharing \(doc.grant.name) with your iPad.")
+                    onStudioDisplayChange?(handle, peer)
+                } else { writeReport() }
             }
         }
         capturePhase = "starting"
-        setState("starting", "iPad authenticated. Starting the selected display…")
+        setState("starting", "Starting \(doc.grant.name)…")
         let fail: @MainActor @Sendable (String) -> Void = { [weak self] reason in
-            guard let self, current == id, peerGeneration == generation else { return }
-            finish(reason, failed: true)
+            guard let self, current == id, peerGeneration == generation, documents.epoch == epoch else { return }
+            if doc.grant.authorizedScreen() == nil {
+                displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
+            } else { finish(reason, failed: true) }
         }
         let phaseChanged: @Sendable (LiveCapturePhase) -> Void = { [weak self] phase in
             Task { @MainActor in
-                guard let self, self.current == id, self.peerGeneration == generation else { return }
+                guard let self, self.current == id, self.peerGeneration == generation, self.documents.epoch == epoch else { return }
                 self.capturePhase = phase.rawValue
                 self.writeReport(force: true)
             }
         }
         captureStart = Task { [weak self] in
-            guard let self, current == id, peerGeneration == generation, !Task.isCancelled else { return }
+            guard let self, current == id, peerGeneration == generation, documents.epoch == epoch, !Task.isCancelled else { return }
             do {
-                try await source.start(displayID: grant.id, onFrame: { writer.yield($0) }, onFailure: { reason in
+                try await source.start(displayID: doc.grant.id, onFrame: { writer.yield($0) }, onFailure: { reason in
                     Task { @MainActor in fail(reason) }
                 }, onPhase: phaseChanged)
             } catch { fail(String(describing: error)) }
         }
-        peer.startReading()
     }
 
     /// Leave the last accepted strokes on the Mac. The old peer and its media cannot be reused.
     private func pauseForReturn(id: UUID) {
         guard let peer = detachPeer() else { finish("The iPad disconnected."); return }
         peer.stop()
-        guard let grant = displayGrant, grant.authorizedScreen() != nil else {
+        guard activeScreen != nil else {
             finish("The shared display or its permission changed. Choose it again to share.", failed: true)
+            return
+        }
+        if let adopt = routeAfterDrain {
+            routeAfterDrain = nil
+            adopt()
             return
         }
         let canResume = listener?.beginResumeWindow() == true
         guard current == id else { return }
-        guard canResume else { finish("The iPad disconnected. Start sharing again to reconnect."); return }
+        guard canResume || routeCandidate != nil else { finish("The iPad disconnected. Start sharing again to reconnect."); return }
         capturePhase = "paused"
         setState("paused", "Waiting for iPad to return")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         pausedDisplayWatch = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, current == id, state == "paused" else { return }
-                guard grant.authorizedScreen() != nil else {
+                guard ContinuousClock.now < deadline else {
+                    finish("The iPad did not reconnect within 60 seconds.")
+                    return
+                }
+                guard activeScreen != nil else {
                     finish("The shared display or its permission changed. Choose it again to share.", failed: true)
                     return
                 }
@@ -370,8 +653,9 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     /// Fence the producer, consumer and peer callbacks before scheduling native stream teardown.
-    private func detachPeer() -> LiveLink? {
-        peerGeneration = nil
+    private func stopMedia() {
+        if let drawing = documents.active?.drawing { activeOverlay?.show(drawing) }
+        onStudioDisplayChange?(nil, nil)
         captureStart?.cancel()
         captureStart = nil
         capture?.revoke()
@@ -381,6 +665,13 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
         frameFeed = nil
         frameTask?.cancel()
         frameTask = nil
+        capturePhase = "idle"
+    }
+
+    private func detachPeer() -> LiveLink? {
+        peerGeneration = nil
+        stopMedia()
+        documents.rotateEpoch()
         let peer = link
         peer?.onClose = nil
         peer?.onMessage = nil
@@ -402,13 +693,22 @@ private final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegat
         pausedDisplayWatch?.cancel()
         pausedDisplayWatch = nil
         detachPeer()?.stop()
-        ink?.close()
-        ink = nil
+        for overlay in overlays.values { overlay.close() }
+        overlays.removeAll()
+        documents = HostDisplaySession()
+        cancelRouteCandidate()
+        pathMonitor?.cancel()
+        pathMonitor = nil
         listener?.stop()
         listener = nil
-        displayGrant = nil
-        displays.isEnabled = true
+        identity = nil
+        activeRoute = nil
+        listeningAddress = nil
+        wifiAddress = nil
+        allowSwitching.state = .off
         route.isEnabled = true
+        displays.isEnabled = true
+        listDisplays()
         action.title = "Share with iPad"
         setState(failed ? "failed" : "stopped", message)
         if lease >= 0 { close(lease); lease = -1 }
