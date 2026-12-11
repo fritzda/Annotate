@@ -20,6 +20,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     var onCandidate: ((Candidate) -> Void)?
     var onLost: ((UUID) -> Void)?
     var onStatus: ((String) -> Void)?
+    var onProgress: ((String) -> Void)?
     private var central: CBCentralManager?
     private var devices = [UUID: CBPeripheral]()
     private var peers = [UUID: (CBPeripheral, LiveBluetoothAdvertisement)]()
@@ -80,7 +81,10 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
 
     func prepare(_ lane: LiveBluetoothLane, id: UUID, lease: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
         if let old = requests[lane] { release(old.lease) }
-        if lane == .control { previous = LiveBluetoothTraffic() }
+        if lane == .control {
+            previous = LiveBluetoothTraffic()
+            onProgress?("Looking for the Mac")
+        }
         do { try start() } catch { completion(.failure(error)); return }
         if let state = central?.state, [.unauthorized, .unsupported, .poweredOff].contains(state) {
             completion(.failure(ProbeFailure("Bluetooth is unavailable. Check Bluetooth power and Annotate’s permission in Settings."))); return
@@ -126,6 +130,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
                   let (peer, info) = peers[request.id], info.psm(lane) != 0, peer.state == .connected,
                   opening[peer.identifier] == nil else { continue }
             opening[peer.identifier] = (lane, request.lease)
+            onProgress?("Opening the Bluetooth channel")
             peer.openL2CAPChannel(info.psm(lane))
         }
     }
@@ -142,6 +147,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
                 self.requests[lane]?.bridge = nil; self.release(lease)
             }
         }
+        if lane == .control { onProgress?("Authenticating over Bluetooth") }
         request.bridge = bridge
         requests[lane] = request
         bridge.start()
@@ -175,10 +181,13 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     func centralManagerDidUpdateState(_ manager: CBCentralManager) {
         guard manager === central else { return }
         switch manager.state {
-        case .poweredOn: manager.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
+        case .poweredOn:
+            onProgress?("Scanning for the Mac")
+            manager.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
         case .unauthorized, .poweredOff, .unsupported:
             let message = manager.state == .unauthorized ? "Allow Bluetooth for Annotate in Settings." :
                 (manager.state == .poweredOff ? "Bluetooth is off on the iPad." : "Bluetooth LE is unavailable on this iPad.")
+            onProgress?(message)
             onStatus?(message)
             for (lane, value) in Array(requests) { fail(lane, lease: value.lease, ProbeFailure(message)) }
             peers.removeAll(); devices.removeAll(); opening.removeAll()
@@ -188,6 +197,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard self.central === central, devices[peripheral.identifier] == nil, devices.count < 6 else { return }
+        onProgress?("Found the Mac radio")
         devices[peripheral.identifier] = peripheral
         peripheral.delegate = self
         central.connect(peripheral)
@@ -195,6 +205,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard self.central === central else { return }
+        onProgress?("Reading the Mac’s Bluetooth service")
         peripheral.discoverServices([LiveBluetoothAdvertisement.service])
     }
 
@@ -225,7 +236,11 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == LiveBluetoothAdvertisement.service }) else { return }
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == LiveBluetoothAdvertisement.service }) else {
+            onProgress?("Bluetooth service unavailable")
+            return
+        }
+        onProgress?("Finding the Bluetooth channel")
         peripheral.discoverCharacteristics([LiveBluetoothAdvertisement.characteristic], for: service)
     }
 
@@ -238,6 +253,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard error == nil, let info = service.characteristics?.first(where: { $0.uuid == LiveBluetoothAdvertisement.characteristic }) else { return }
+        onProgress?("Reading the Bluetooth channel")
         peripheral.setNotifyValue(true, for: info); peripheral.readValue(for: info)
     }
 
@@ -247,6 +263,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
               let info = LiveBluetoothAdvertisement(data) else { return }
         peers = peers.filter { $0.key == info.instance || $0.value.0 !== peripheral }
         peers[info.instance] = (peripheral, info)
+        onProgress?(info.control == 0 ? "Mac pairing is available" : "Mac display channel found")
         for lane in LiveBluetoothLane.allCases where info.psm(lane) != 0 { onCandidate?(Candidate(id: info.instance, lane: lane)) }
         openRequested()
     }
@@ -259,8 +276,10 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         guard error == nil, let channel, let request = requests[lane],
               let (_, info) = peers[request.id], info.psm(lane) == channel.psm else {
             channel?.inputStream.close(); channel?.outputStream.close()
+            onProgress?("Bluetooth channel declined" + (error.map { " (\(($0 as NSError).code))" } ?? ""))
             fail(lane, lease: lease, error ?? ProbeFailure("The Mac returned an unexpected Bluetooth channel.")); openRequested(); return
         }
+        onProgress?("Bluetooth channel open")
         let callback = request.complete
         requests[lane]?.complete = nil
         requests[lane]?.channel = channel

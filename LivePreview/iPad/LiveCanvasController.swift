@@ -322,6 +322,15 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         sessionID = id
         report?.record.state = resuming ? "resuming" : "connecting"
         report?.record.bluetoothControl = invitation.usesBluetooth ? LiveBluetoothTraffic() : nil
+        report?.record.bluetoothStage = nil
+        if invitation.usesBluetooth {
+            LivePadBluetoothTransport.shared.onProgress = { [weak self] stage in
+                guard let self, sessionID == id, let report, report.record.bluetoothStage != stage else { return }
+                report.record.bluetoothStage = stage
+                if !report.record.authenticated { statusLabel.text = stage }
+                report.save(immediately: true)
+            }
+        }
         report?.record.phase = "authenticating"
         report?.record.authenticated = false
         statusLabel.text = resuming ? "Reconnecting to Mac…" : "Connecting to Mac…"
