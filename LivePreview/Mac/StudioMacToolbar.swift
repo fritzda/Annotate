@@ -1,0 +1,97 @@
+import AppKit
+
+@MainActor
+final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
+    private unowned let studio: LiveStudioMac
+    private let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow],
+                                backing: .buffered, defer: false)
+    private let mode = NSButton(checkboxWithTitle: "Draw on Mac", target: nil, action: nil)
+    private let tool = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let color = NSColorWell(frame: .zero)
+    private let width = NSSlider(value: 4, minValue: 1, maxValue: 32, target: nil, action: nil)
+    private weak var surface: LiveMacInk?
+    private var epoch: UUID?
+    private var points: [LiveInkPoint] = []
+    private var open = false
+    private let shapes: [LiveInkShape] = [.polyline,.line,.arrow,.rectangle,.filledRectangle,.ellipse,.filledEllipse]
+
+    required init(studio: LiveStudioMac) {
+        self.studio = studio
+        super.init()
+        panel.title = "Annotation tools"
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
+        mode.target = self
+        mode.action = #selector(changeMode)
+        tool.addItems(withTitles: ["Pen","Line","Arrow","Rectangle","Filled rectangle","Ellipse","Filled ellipse"])
+        tool.setAccessibilityLabel("Mac annotation tool")
+        color.color = .systemRed
+        color.setAccessibilityLabel("Mac ink color")
+        width.setAccessibilityLabel("Mac line width")
+        width.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        let controls = NSStackView(views: [mode,tool,color,NSTextField(labelWithString: "Width"),width])
+        controls.edgeInsets = .init(top: 9, left: 12, bottom: 9, right: 12)
+        controls.spacing = 8
+        panel.contentView = controls
+        panel.setContentSize(controls.fittingSize)
+    }
+
+    func menuItems() -> [NSMenuItem] {
+        let item = NSMenuItem(title: "Annotation Toolbar…", action: #selector(show), keyEquivalent: "")
+        item.target = self
+        return [item]
+    }
+    @objc private func show() {
+        open = true
+        if let s = studio.host.activeScreen ?? NSScreen.main {
+            panel.setFrameTopLeftPoint(CGPoint(x: s.visibleFrame.minX + 20, y: s.visibleFrame.maxY - 20))
+        }
+        panel.orderFrontRegardless()
+        displayChanged()
+    }
+    func windowWillClose(_ notification: Notification) {
+        open = false
+        mode.state = .off
+        displayChanged()
+    }
+    @objc private func changeMode() { displayChanged() }
+    func displayChanged() {
+        surface?.setEditor(nil)
+        surface?.showDraft(nil)
+        points.removeAll()
+        surface = nil
+        epoch = nil
+        mode.isEnabled = studio.host.activeDisplayEpoch != nil
+        guard open, mode.state == .on, let current = studio.host.activeDisplayEpoch,
+              let overlay = studio.host.activeOverlay else { return }
+        epoch = current
+        surface = overlay
+        overlay.setEditor { [weak self] phase, point in self?.draw(phase, at: point) }
+    }
+    private func draw(_ phase: LiveMacInk.EditPhase, at point: LiveInkPoint) {
+        guard let epoch, studio.host.activeDisplayEpoch == epoch, studio.host.activeScreen != nil,
+              let current = studio.host.activeDrawing, current.strokes.count < LiveInk.maximumStrokes,
+              let surface, let screen = studio.host.activeScreen,
+              let tint = color.color.usingColorSpace(.sRGB) else { return }
+        if phase == .began { points.removeAll(keepingCapacity: true) }
+        let index = tool.indexOfSelectedItem
+        guard shapes.indices.contains(index) else { return }
+        let shape = shapes[index]
+        if shape == .polyline {
+            if points.count >= 1024 { points = stride(from: 0, to: points.count, by: 2).map { points[$0] } }
+            if points.last != point { points.append(point) }
+        } else { points = [points.first ?? point,point] }
+        let mark = LiveInkStroke(points: points, width: width.doubleValue / max(1,screen.frame.width),
+                                 color: [tint.redComponent,tint.greenComponent,tint.blueComponent,tint.alphaComponent], shape: shape)
+        if phase == .ended {
+            surface.showDraft(nil)
+            let next = LiveInk(strokes: current.strokes + [mark])
+            guard next.isValid, let bytes = try? JSONEncoder().encode(next), bytes.count <= LiveInk.maximumBytes else { return }
+            studio.host.replaceActiveDrawing(next)
+        } else { surface.showDraft(mark) }
+    }
+}
