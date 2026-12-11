@@ -14,9 +14,10 @@ final class LiveMacInk {
 
     private var committed = LiveInk(strokes: [])
     private var draft: LiveInkStroke?
-    private var visible = true
+    private var visible: Bool
 
-    init(screen: NSScreen) {
+    init(screen: NSScreen, visible: Bool = true) {
+        self.visible = visible
         let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         window = panel
