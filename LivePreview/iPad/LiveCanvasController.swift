@@ -538,11 +538,7 @@ final class LiveCanvasController: UIViewController {
             surface.canvas.drawingPolicy = surface.canvas.drawingPolicy == .anyInput ? .pencilOnly : .anyInput
             updateMenu()
         }
-        let clear = UIAction(title: "Clear drawing", image: UIImage(systemName: "trash"), attributes: .destructive) {
-            [weak self] _ in self?.input.clear()
-        }
-        if !displayReady || canvas.drawing.strokes.isEmpty { clear.attributes.insert(.disabled) }
-        optionsButton.menu = UIMenu(children: [finger, clear] + (additionalDrawingOptions?() ?? []))
+        optionsButton.menu = UIMenu(children: [finger] + (additionalDrawingOptions?() ?? []))
     }
 }
 
