@@ -2,6 +2,12 @@
 
 The Mac shares one selected display with a paired iPad over local Wi-Fi. Draw directly on the iPad with Apple Pencil. The iPad renders ink locally and sends the drawing to a click-through overlay on that Mac display. ScreenCaptureKit excludes the host and its overlay so the video under the Pencil stays clean. Use **Stop Sharing** on the Mac to end the session.
 
+## Switch displays and connections
+
+The Mac display picker stays available during a share. Choosing a different monitor switches the preview and restores that monitor’s drawing. The iPad initially sees only the selected monitor. On the Mac, turn on **Allow iPad to switch among these displays** to approve the currently connected monitors. New monitors need another Mac selection or approval. Disconnecting the selected monitor covers the iPad preview until an approved display is selected. If an attached monitor changes resolution or rotation, selecting it again on the Mac restores its drawing in the new geometry.
+
+The Mac connection picker can move an active share between **Local Wi-Fi** and **Nearby Wi-Fi**. The direct cable build also offers **USB-C Cable**. The iPad receives the new invitation over its existing authenticated connection and authenticates again before video resumes. If the old connection has already gone away and its address changes, choose a route on the Mac and deliver its new invitation.
+
 ## Signed-device result
 
 On December 11, 2026, an M4 Mac running macOS 26.7.3 streamed its selected display to an A16 iPad running iPadOS 26.6.1 over **Local Wi-Fi**. The iPad presented changing video at 1440 × 936. The tester drew a circle and a star with a finger and used Apple Pencil to annotate bullet points. The iPad counted four Pencil contacts and two finger contacts. The Mac received 49 drawing updates, and both devices reported six strokes. The tester then erased the drawing. Both devices returned to zero strokes while video continued.
