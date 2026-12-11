@@ -1,0 +1,167 @@
+import CoreVideo
+import Metal
+import PencilKit
+import UIKit
+
+/// The CVMetalTexture wrapper and its image must outlive GPU access to the texture.
+private struct TextureLease: @unchecked Sendable {
+    let source: LiveVideoFrame
+    let wrapper: CVMetalTexture
+}
+
+@MainActor
+final class LiveVideoView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    private let queue: any MTLCommandQueue
+    private let cache: CVMetalTextureCache
+    private var active = true
+    private var presenting = false
+    private var pending: LiveVideoFrame?
+    var onPresented: ((Int, Int, UInt64) -> Void)?
+    var onError: (() -> Void)?
+
+    init?(device: any MTLDevice) {
+        var textureCache: CVMetalTextureCache?
+        guard let queue = device.makeCommandQueue(),
+              CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache) == kCVReturnSuccess,
+              let textureCache else { return nil }
+        self.queue = queue
+        cache = textureCache
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        metalLayer.device = device
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = false
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metalLayer.isOpaque = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func stop() {
+        active = false
+        pending = nil
+        onPresented = nil
+        onError = nil
+        removeFromSuperview()
+    }
+
+    func submit(_ frame: LiveVideoFrame) {
+        pending = frame
+        presentNext()
+    }
+
+    private func presentNext() {
+        guard active, !presenting, let frame = pending else { return }
+        pending = nil
+        let width = frame.width
+        let height = frame.height
+        let size = CGSize(width: width, height: height)
+        if metalLayer.drawableSize != size { metalLayer.drawableSize = size }
+        var wrapped: CVMetalTexture?
+        guard CVMetalTextureCacheCreateTextureFromImage(nil, cache, frame.pixels, nil, .bgra8Unorm,
+                                                        width, height, 0, &wrapped) == kCVReturnSuccess,
+              let wrapped, let source = CVMetalTextureGetTexture(wrapped),
+              let drawable = metalLayer.nextDrawable(), let command = queue.makeCommandBuffer(),
+              let blit = command.makeBlitCommandEncoder() else { onError?(); return }
+        // The drawable has the display's pixel dimensions. Core Animation fits it into the board.
+        blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: width, height: height, depth: 1),
+                  to: drawable.texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
+        blit.endEncoding()
+        presenting = true
+        let lease = TextureLease(source: frame, wrapper: wrapped)
+        command.addCompletedHandler { [weak self] result in
+            withExtendedLifetime(lease) {}
+            if result.status == .error {
+                Task { @MainActor [weak self] in self?.onError?() }
+            }
+        }
+        let signature = frame.signature
+        drawable.addPresentedHandler { [weak self] drawable in
+            let shown = drawable.presentedTime > 0
+            Task { @MainActor [weak self] in
+                guard let self, active else { return }
+                presenting = false
+                if shown { onPresented?(width, height, signature) }
+                presentNext()
+            }
+        }
+        command.present(drawable)
+        command.commit()
+    }
+}
+
+/// Keep PencilKit in stable display coordinates while the view resizes or rotates.
+@MainActor
+final class LiveCanvasSurface: UIView {
+    let canvas = PKCanvasView()
+    private let board = UIView()
+    private(set) var video: LiveVideoView?
+
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        board.clipsToBounds = true
+        board.isHidden = true
+        addSubview(board)
+        board.addSubview(canvas)
+        canvas.contentInsetAdjustmentBehavior = .never
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.isScrollEnabled = false
+        canvas.drawingPolicy = .anyInput
+        canvas.overrideUserInterfaceStyle = .light
+        canvas.accessibilityIdentifier = "liveDrawingCanvas"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func install(_ video: LiveVideoView) {
+        reset()
+        self.video = video
+        board.insertSubview(video, belowSubview: canvas)
+    }
+
+    func reset() {
+        board.isHidden = true
+        video?.stop()
+        video = nil
+        canvas.isUserInteractionEnabled = false
+        canvas.drawing = PKDrawing()
+        canvas.undoManager?.removeAllActions()
+    }
+
+    func show(_ frame: LiveVideoFrame) {
+        let width: CGFloat = 1024
+        let size = CGSize(width: width, height: width * CGFloat(frame.height) / CGFloat(frame.width))
+        if board.bounds.size != size {
+            let oldHeight = board.bounds.height
+            board.bounds = CGRect(origin: .zero, size: size)
+            canvas.frame = board.bounds
+            canvas.contentSize = size
+            canvas.contentOffset = .zero
+            video?.frame = board.bounds
+            if oldHeight > 0, !canvas.drawing.strokes.isEmpty {
+                canvas.drawing = canvas.drawing.transformed(using: CGAffineTransform(scaleX: 1, y: size.height / oldHeight))
+            }
+            setNeedsLayout()
+        }
+        // A new video layer also needs its frame when reconnecting at the same resolution.
+        video?.frame = board.bounds
+        layoutIfNeeded()
+        board.isHidden = false
+        video?.submit(frame)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0, board.bounds.width > 0, board.bounds.height > 0 else { return }
+        let scale = min(bounds.width / board.bounds.width, bounds.height / board.bounds.height)
+        board.transform = CGAffineTransform(scaleX: scale, y: scale)
+        board.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+}

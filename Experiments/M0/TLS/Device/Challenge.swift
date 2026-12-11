@@ -3,10 +3,40 @@ import Foundation
 import Network
 
 struct ProbeInvitation {
-    let address: IPv4Address
+    enum Destination {
+        case address(IPv4Address)
+        case bonjour(UUID)
+    }
+    let destination: Destination
     let port: NWEndpoint.Port
     let pin: Data
     let token: Data
+
+    init(destination: Destination, port: NWEndpoint.Port, pin: Data, token: Data) {
+        self.destination = destination
+        self.port = port
+        self.pin = pin
+        self.token = token
+    }
+
+    init(address: IPv4Address, port: NWEndpoint.Port, pin: Data, token: Data) {
+        self.init(destination: .address(address), port: port, pin: pin, token: token)
+    }
+
+    var usesBonjour: Bool {
+        if case .bonjour = destination { return true }
+        return false
+    }
+
+    var endpoint: NWEndpoint {
+        switch destination {
+        case .address(let address):
+            .hostPort(host: .ipv4(address), port: port)
+        case .bonjour(let instance):
+            .service(name: instance.uuidString.lowercased(), type: FixtureTLS.liveServiceType,
+                     domain: "local.", interface: nil)
+        }
+    }
 
     static func randomBytes() -> Data {
         SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
@@ -20,21 +50,32 @@ struct ProbeInvitation {
     }
 
     var text: String {
-        let host = address.rawValue.map(String.init).joined(separator: ".")
-        return ["M0TLS1", host, String(port.rawValue), pin.base64EncodedString(), token.base64EncodedString()]
-            .joined(separator: "|")
+        let route: [String]
+        switch destination {
+        case .address(let address): route = ["M0TLS1", address.rawValue.map(String.init).joined(separator: ".")]
+        case .bonjour(let name): route = ["LIVEP2P1", name.uuidString.lowercased()]
+        }
+        return (route + [String(port.rawValue), pin.base64EncodedString(), token.base64EncodedString()]).joined(separator: "|")
     }
 
     static func parse(_ input: String) throws -> Self {
         guard input.utf8.count < 200 else { throw ProbeFailure("Invitation is too long.") }
         let fields = input.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|")
-        guard fields.count == 5, fields[0] == "M0TLS1",
-              let address = IPv4Address(fields[1]), isPrivateLAN(address),
+        guard fields.count == 5,
               let value = UInt16(fields[2]), value > 0, let port = NWEndpoint.Port(rawValue: value),
               let pin = Data(base64Encoded: fields[3]), pin.count == 32,
               let token = Data(base64Encoded: fields[4]), token.count == 32
         else { throw ProbeFailure("Enter the complete private invitation from the Mac.") }
-        return Self(address: address, port: port, pin: pin, token: token)
+        switch fields[0] {
+        case "M0TLS1":
+            guard let address = IPv4Address(fields[1]), isPrivateLAN(address) else { break }
+            return Self(address: address, port: port, pin: pin, token: token)
+        case "LIVEP2P1":
+            guard let id = UUID(uuidString: fields[1]), id.uuidString.lowercased() == fields[1] else { break }
+            return Self(destination: .bonjour(id), port: port, pin: pin, token: token)
+        default: break
+        }
+        throw ProbeFailure("Enter the complete private invitation from the Mac.")
     }
 }
 
@@ -111,7 +152,9 @@ final class ChallengePeer {
     private let role: Role
     private let connection: NWConnection
     private let key: SymmetricKey
-    private let report: (Result<Void, ProbeFailure>) -> Void
+    private var report: ((Result<Void, ProbeFailure>) -> Void)?
+    /// When set, the caller takes ownership of this same, proven TLS connection.
+    var onAuthenticatedConnection: ((NWConnection, Role) -> Void)?
     private var completed = false
     private var binding = Data()
     private var nonce = Data()
@@ -135,18 +178,18 @@ final class ChallengePeer {
         self.report = report
     }
 
-    static func tablet(_ invitation: ProbeInvitation, interface: NWInterface.InterfaceType,
+    static func tablet(_ invitation: ProbeInvitation, interface: NWInterface.InterfaceType?,
                        report: @escaping (Result<Void, ProbeFailure>) -> Void) -> ChallengePeer {
         let check = PinObservation()
-        let connection = FixtureTLS.client(port: invitation.port, pin: invitation.pin,
-                                           address: invitation.address, interface: interface, verifying: {
+        let connection = FixtureTLS.client(to: invitation.endpoint, pin: invitation.pin, interface: interface,
+                                           peerToPeer: invitation.usesBonjour, verifying: {
             MainActor.assumeIsolated { check.update("evaluating") }
         }) { verdict in
             MainActor.assumeIsolated { check.update(verdict.rawValue) }
         }
         let peer = ChallengePeer(role: .iPad, connection: connection, token: invitation.token, report: report)
         peer.pinCheck = check
-        peer.mayWaitForPermission = interface == .wifi
+        peer.mayWaitForPermission = interface == .wifi || invitation.usesBonjour
         check.changed = { [weak peer] in peer?.publish() }
         return peer
     }
@@ -195,6 +238,8 @@ final class ChallengePeer {
                     } else { failedConnection(error) }
                 case .failed(let error):
                     observation.networkState = "failed"; observation.observe(error); failedConnection(error)
+                case .cancelled:
+                    reject(.canceled, "Connection canceled.")
                 case .preparing: observation.networkState = "preparing"; observation.stage = .beforeTLS
                 case .setup: observation.networkState = "setup"
                 default: break
@@ -289,7 +334,15 @@ final class ChallengePeer {
         connection.stateUpdateHandler = nil
         connection.pathUpdateHandler = nil
         onObservation = nil
-        connection.cancel()
-        report(result)
+        let handoff = onAuthenticatedConnection
+        onAuthenticatedConnection = nil
+        let notify = report
+        report = nil
+        if case .success = result, let handoff {
+            handoff(connection, role)
+        } else {
+            connection.cancel()
+        }
+        notify?(result)
     }
 }

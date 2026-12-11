@@ -21,6 +21,7 @@ struct ExporterBinding {
 }
 
 enum FixtureTLS {
+    static let liveServiceType = "_annotatelive._tcp"
     private static func options() -> NWProtocolTLS.Options {
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
@@ -31,21 +32,38 @@ enum FixtureTLS {
         return tls
     }
 
-    private static func parameters(_ tls: NWProtocolTLS.Options, interface: NWInterface.InterfaceType) -> NWParameters {
+    private static func parameters(_ tls: NWProtocolTLS.Options, interface: NWInterface.InterfaceType?,
+                                   peerToPeer: Bool = false) -> NWParameters {
         let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.requiredInterfaceType = interface
-        parameters.includePeerToPeer = false
+        if let interface { parameters.requiredInterfaceType = interface }
+        parameters.includePeerToPeer = peerToPeer
+        return parameters
+    }
+
+    private static func serverParameters(identity: sec_identity_t, interface: NWInterface.InterfaceType?,
+                                         peerToPeer: Bool = false) -> NWParameters {
+        let tls = options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+        let parameters = parameters(tls, interface: interface, peerToPeer: peerToPeer)
+        parameters.acceptLocalOnly = true
         return parameters
     }
 
     static func listener(identity: sec_identity_t, address: IPv4Address = .loopback,
                          interface: NWInterface.InterfaceType = .loopback) throws -> NWListener {
-        let tls = options()
-        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
-        let parameters = parameters(tls, interface: interface)
+        let parameters = serverParameters(identity: identity, interface: interface)
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(address), port: .any)
-        parameters.acceptLocalOnly = true
         return try NWListener(using: parameters)
+    }
+
+    static func peerToPeerListener(identity: sec_identity_t, instance: UUID,
+                                   interface: NWInterface.InterfaceType? = nil) throws -> NWListener {
+        let parameters = serverParameters(identity: identity, interface: interface, peerToPeer: true)
+        let listener = try NWListener(using: parameters)
+        var service = NWListener.Service(name: instance.uuidString.lowercased(), type: liveServiceType, domain: "local.")
+        service.noAutoRename = true
+        listener.service = service
+        return listener
     }
 
     static func client(
@@ -56,6 +74,13 @@ enum FixtureTLS {
         verifying: @escaping @Sendable () -> Void = {},
         checked: @escaping @Sendable (PinCheck) -> Void
     ) -> NWConnection {
+        client(to: .hostPort(host: .ipv4(address), port: port), pin: pin, interface: interface,
+               peerToPeer: false, verifying: verifying, checked: checked)
+    }
+
+    static func client(to endpoint: NWEndpoint, pin: Data, interface: NWInterface.InterfaceType?, peerToPeer: Bool,
+                       verifying: @escaping @Sendable () -> Void,
+                       checked: @escaping @Sendable (PinCheck) -> Void) -> NWConnection {
         let tls = options()
         sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, "localhost")
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, peer, complete in
@@ -64,7 +89,7 @@ enum FixtureTLS {
             checked(result)
             complete(result == .accepted)
         }, .main)
-        return NWConnection(host: .ipv4(address), port: port, using: parameters(tls, interface: interface))
+        return NWConnection(to: endpoint, using: parameters(tls, interface: interface, peerToPeer: peerToPeer))
     }
 
     private static func verify(_ trust: SecTrust, pin: Data) -> PinCheck {

@@ -1,0 +1,41 @@
+# Annotate Live device preview
+
+The Mac shares one selected display with a paired iPad over local Wi-Fi. Draw directly on the iPad with Apple Pencil. The iPad renders ink locally and sends the drawing to a click-through overlay on that Mac display. ScreenCaptureKit excludes the host and its overlay so the video under the Pencil stays clean. Use **Stop Sharing** on the Mac to end the session.
+
+## Signed-device result
+
+On December 11, 2026, an M4 Mac running macOS 26.7.3 streamed its selected display to an A16 iPad running iPadOS 26.6.1 over **Local Wi-Fi**. The iPad presented changing video at 1440 × 936. The tester drew a circle and a star with a finger and used Apple Pencil to annotate bullet points. The iPad counted four Pencil contacts and two finger contacts. The Mac received 49 drawing updates, and both devices reported six strokes. The tester then erased the drawing. Both devices returned to zero strokes while video continued.
+
+## Start a device test
+
+1. Build the Mac host with `sh LivePreview/build-mac.sh <scratch-directory>`. Use `LIVE_SIGN_IDENTITY` to select your Apple Development signer. Install the signed host in a stable location and grant it Screen Recording access.
+2. Build **LivePencil** from `LivePreview/LivePencil.xcodeproj` with your development team and an available bundle identifier. Install it on the paired iPad. Connect both devices to the same local Wi-Fi and attach the iPad by USB for the invitation.
+3. Open the host, choose the display and **Local Wi-Fi**, then click **Share with iPad**. Run the command below with the signed iPad build. Use `--host /path/to/ScreenProbe.app` if the Mac build is installed elsewhere. Unlock the iPad and allow Local Network access if the system asks.
+
+```sh
+python3 LivePreview/connect-ipad.py "/path/to/LivePencil.app"
+```
+
+The cable delivers a single-use private invitation to the signed iPad app. Before sending frames, the peers verify the Mac certificate pin and prove possession of the invitation secret on that TLS 1.3 connection. Media and ink remain in memory. The endpoints write aggregate activity counters for verifying a device run. Starting another session requires a fresh invitation.
+
+**Nearby Wi-Fi** advertises a new Bonjour service for each session. The cable invitation identifies the service to resolve, and Network.framework can select a nearby peer-to-peer link. Local tests verified service registration, resolution and authenticated delivery. The signed-device result above used the direct LAN route. [Apple’s networking technote](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api)
+
+## Interaction and video
+
+Sidecar provides a reference for drawing against the visible Mac image. Continuity Markup provides a reference for seeing edits on both devices. This build puts a transparent native PencilKit canvas over an aspect-fitted GPU video surface. ScreenCaptureKit and VideoToolbox produce H.264 pictures on the Mac. Independent pictures and bounded, latest-frame delivery let the receiver skip old video while the iPad continues drawing. [Apple’s Sidecar guide](https://support.apple.com/en-us/102597) · [Apple’s Continuity Markup guide](https://support.apple.com/guide/mac-help/mchl9aebdc99/mac) · [PencilKit](https://developer.apple.com/documentation/pencilkit)
+
+The wire format for this signed test carries H.264 frames to the iPad and bounded, normalized drawing snapshots to the Mac. The Mac overlay renders centerlines with color and width. The iPad retains PencilKit’s brush rendering. End-to-end latency and the availability of a cable-only media path need separate measurements.
+
+## Run the transport checks on a Mac
+
+From the repository root, compile and run the localhost fixture. It exercises Bonjour registration and resolution, certificate and invitation checks, two-way delivery, frame size limits, idle heartbeats and disconnection.
+
+```sh
+build_dir=$(mktemp -d)
+xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
+    LivePreview/Tests/LinkLoopback.swift LivePreview/Shared/LiveLink.swift \
+    LivePreview/Mac/LiveListener.swift Experiments/M0/TLS/FixtureIdentity.swift \
+    Experiments/M0/TLS/Device/Challenge.swift Experiments/M0/TLS/Device/FixtureTLS.swift \
+    -o "$build_dir/LinkLoopback"
+"$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf
+```
