@@ -23,6 +23,7 @@ final class LiveStudioPad {
     private var lastDraftSent = -Double.infinity
     var color: UIColor = .systemRed
     var style: ((LiveStudioTool) -> (width: CGFloat, opacity: CGFloat))?
+    var cursorDiameter: ((LiveStudioTool) -> CGFloat)?
     var shapes: [LiveStudioTool: LiveInkShape] = [:]
     var visible = true { didSet { applyVisibility() } }
     var showsDesktop = true { didSet { applyBackdrop() } }
