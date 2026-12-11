@@ -71,6 +71,10 @@ final class LiveStudioPad {
         refresh()
     }
 
+    func feature<T: LiveStudioFeature>(_ type: T.Type) -> T? {
+        features.compactMap { $0 as? T }.first
+    }
+
     func applyTool() {
         let style = currentStyle
         let inkColor = color.withAlphaComponent(style.opacity)
@@ -126,7 +130,6 @@ final class LiveStudioPad {
             button.accessibilityTraits = item == tool ? [.button, .selected] : .button
         }
         for feature in features { feature.refresh() }
-        menuButton.menu = UIMenu(children: menuGroups())
         controller.refreshDrawingOptions()
     }
 
@@ -239,6 +242,9 @@ final class LiveStudioPad {
         menuButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
         menuButton.accessibilityLabel = "Canvas tools and settings"
         menuButton.showsMenuAsPrimaryAction = true
+        menuButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            completion(self?.menuGroups() ?? [])
+        }])
         addButton(menuButton)
     }
 
