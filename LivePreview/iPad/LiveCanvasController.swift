@@ -86,8 +86,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
-        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = .systemBackground
+        surface.backgroundColor = .black
         statusLabel.font = .preferredFont(forTextStyle: .headline)
         statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .label
