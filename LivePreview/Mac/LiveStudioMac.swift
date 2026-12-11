@@ -5,11 +5,13 @@ protocol LiveStudioMacFeature: AnyObject {
     init(studio: LiveStudioMac)
     func receive(_ command: LiveStudioCommand) -> Bool
     func displayChanged()
+    func menuItems() -> [NSMenuItem]
 }
 
 extension LiveStudioMacFeature {
     func receive(_ command: LiveStudioCommand) -> Bool { false }
     func displayChanged() {}
+    func menuItems() -> [NSMenuItem] { [] }
 }
 
 @MainActor
@@ -17,6 +19,7 @@ final class LiveStudioMac {
     unowned let host: HostWindow
     private(set) weak var link: LiveLink?
     private var features: [any LiveStudioMacFeature] = []
+    var menuItems: [NSMenuItem] { features.flatMap { $0.menuItems() } }
 
     init(host: HostWindow) {
         self.host = host

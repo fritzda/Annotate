@@ -124,6 +124,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         action.action = #selector(toggle)
         let menu = NSMenu()
         menu.addItem(withTitle: "Show Annotate Live", action: #selector(reveal), keyEquivalent: "").target = self
+        studio?.menuItems.forEach { menu.addItem($0) }
         menu.addItem(withTitle: "Stop Sharing", action: #selector(stopButton), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Annotate Live", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
