@@ -27,7 +27,12 @@ final class LiveStudioPad {
     var style: ((LiveStudioTool) -> (width: CGFloat, opacity: CGFloat))?
     var cursorDiameter: ((LiveStudioTool) -> CGFloat)?
     var shapes: [LiveStudioTool: LiveInkShape] = [:]
-    var visible = true { didSet { applyVisibility() } }
+    var visible = true {
+        didSet {
+            if !visible { cancelDraft() }
+            applyVisibility()
+        }
+    }
     var showsDesktop = true { didSet { applyBackdrop() } }
     var canvasColor = UIColor.white { didSet { applyBackdrop() } }
     var canvasOpacity: CGFloat = 1 { didSet { applyBackdrop() } }
@@ -201,13 +206,18 @@ final class LiveStudioPad {
     }
 
     private func trackShape(phase: UITouch.Phase, location: CGPoint, type: UITouch.TouchType) {
-        guard ready, visible, let shape = shapes[tool],
-              type == .pencil || canvas.drawingPolicy == .anyInput else { return }
+        guard phase != .cancelled, ready, visible, let shape = shapes[tool],
+              type == .pencil || canvas.drawingPolicy == .anyInput else {
+            cancelDraft()
+            return
+        }
         let size = canvas.bounds.size
-        guard size.width > 0, size.height > 0 else { return }
+        guard size.width > 0, size.height > 0 else {
+            cancelDraft()
+            return
+        }
         let p = CanvasInk.point(location, in: size)
         if phase == .began { anchor = p; lastDraftSent = -.infinity }
-        if phase == .cancelled { cancelDraft(); return }
         guard let anchor else { return }
         let stroke = LiveInkStroke(points: [anchor, p], width: CanvasInk.width(currentStyle.width, in: size),
                                    color: CanvasInk.color(color, opacity: currentStyle.opacity), shape: shape)
