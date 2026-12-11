@@ -10,6 +10,12 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
     private var activeScope: Int?
     private var watch: Task<Void, Never>?
     private var lease: Task<Void, Never>?
+    private(set) lazy var displayButton: NSButton = {
+        let button = NSButton(checkboxWithTitle: "Allow iPad cursor on this display", target: self,
+                              action: #selector(toggleSharedDisplay))
+        button.isEnabled = false
+        return button
+    }()
 
     init(studio: LiveStudioMac) {
         self.studio = studio
@@ -32,8 +38,11 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         return studio.link != nil && studio.host.activeDisplayEpoch != nil
     }
 
-    @objc private func toggle(_ sender: NSMenuItem) {
-        let ending = activeScope == sender.tag
+    @objc private func toggleSharedDisplay() { toggleScope(0) }
+    @objc private func toggle(_ sender: NSMenuItem) { toggleScope(sender.tag) }
+
+    private func toggleScope(_ scope: Int) {
+        let ending = activeScope == scope
         disarm()
         if ending { return }
         guard let epoch = studio.host.activeDisplayEpoch, studio.link != nil, let bounds = displayBounds else { return }
@@ -52,7 +61,7 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
             return
         }
         let chosen: any TrackpadTarget
-        if sender.tag == 0, let screen = studio.host.activeScreen {
+        if scope == 0, let screen = studio.host.activeScreen {
             chosen = TrackpadDisplay(name: screen.localizedName, bounds: bounds)
         } else if let window = TrackpadWindow.capture(in: bounds) {
             chosen = window
@@ -60,7 +69,8 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
             explain("Bring a Safari, Preview, Finder or TextEdit window onto the shared display. Keep it frontmost and choose the window command from the menu bar status icon.")
             return
         }
-        activeScope = sender.tag
+        activeScope = scope
+        displayButton.state = scope == 0 ? .on : .off
         let id = UUID()
         session.arm(id, epoch: epoch)
         target = chosen
@@ -78,7 +88,10 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         }
     }
 
-    func displayChanged() { disarm() }
+    func displayChanged() {
+        disarm()
+        displayButton.isEnabled = studio.link != nil && studio.host.activeDisplayEpoch != nil
+    }
 
     func receive(_ command: LiveStudioCommand) -> Bool {
         guard command.kind == "studio.trackpad" else { return false }
@@ -127,6 +140,7 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         target?.release()
         target = nil
         activeScope = nil
+        displayButton.state = .off
         session.disarm()
         if hadGrant { studio.send("trackpadGrant", flag: false) }
     }

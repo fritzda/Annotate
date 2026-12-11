@@ -57,6 +57,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     }
 
     func refresh() {
+        let wasCursor = activeTool == .cursor
         let sameEpoch = epoch == studio.controller.activeDisplayEpoch
         let enabled = sameEpoch && studio.ready && studio.showsDesktop && grant != nil && (studio.tool == .cursor || always.value)
         if !sameEpoch || activeTool != studio.tool || isAlways != always.value || !enabled && recognizer.isEnabled {
@@ -66,6 +67,12 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         activeTool = studio.tool
         isAlways = always.value
         let cursor = studio.tool == .cursor
+        if cursor {
+            let message = studio.showsDesktop
+                ? (grant.map { "Cursor · " + $0.app } ?? "On the Mac, enable “Allow iPad cursor on this display”")
+                : "Choose Live Mac Display to use the cursor"
+            studio.controller.showCursorStatus(message)
+        } else if wasCursor { studio.controller.showCursorStatus(nil) }
         if recognizer.cursor != cursor || recognizer.allowedTouchTypes.isEmpty {
             recognizer.cursor = cursor
             recognizer.allowedTouchTypes = (cursor ? [UITouch.TouchType.direct, .pencil] : [.direct]).map {

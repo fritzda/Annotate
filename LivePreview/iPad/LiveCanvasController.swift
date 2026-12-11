@@ -74,6 +74,11 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     func refreshDrawingOptions() { updateMenu() }
 
+    func showCursorStatus(_ message: String?) {
+        guard displayReady else { return }
+        statusLabel.text = message ?? liveStatus
+    }
+
     func dismissNativePicker() {
         picker.setVisible(false, forFirstResponder: surface.canvas)
         surface.canvas.resignFirstResponder()
