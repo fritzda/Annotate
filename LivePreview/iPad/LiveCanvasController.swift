@@ -386,6 +386,7 @@ final class LiveCanvasController: UIViewController {
         }, onError: { [weak self] reason in
             guard let self, sessionID == id else { return }
             let failure = challenge?.diagnostics.failure
+            if invitation.usesBluetooth { pairing.bluetoothFailed(run: report?.record.runID) }
             if resuming, isTransient(failure), authorization?.hasExpired() == false {
                 sessionID = nil
                 challenge = nil
