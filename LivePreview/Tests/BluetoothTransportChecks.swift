@@ -24,6 +24,13 @@ enum BluetoothTransportChecks {
             print("FAIL incorrect Bluetooth endpoint discovery"); exit(1)
         }
         print("PASS compact Bluetooth advertisement and invalid PSM rejection")
+        let characteristics = advert.discoveryUUIDs
+        guard LiveBluetoothAdvertisement(discovering: Array(characteristics.reversed())) == advert,
+              LiveBluetoothAdvertisement(discovering: [characteristics[0]]) == nil,
+              LiveBluetoothAdvertisement(discovering: [characteristics[0], characteristics[0], characteristics[1]]) == nil else {
+            print("FAIL discovering the channel list without an ATT value read"); exit(1)
+        }
+        print("PASS unordered GATT discovery and incomplete channel list rejection")
         if let config = CommandLine.arguments.dropFirst().first { try await StreamCheck(config: config).run() }
     }
 }
@@ -47,7 +54,7 @@ private final class StreamCheck {
         Stream.getBoundStreams(withBufferSize: 853, inputStream: &macInput, outputStream: &padOutput)
         Stream.getBoundStreams(withBufferSize: 113, inputStream: &padInput, outputStream: &macOutput)
         guard let macInput, let macOutput, let padInput, let padOutput else { throw ProbeFailure("No fixture streams") }
-        let clients = try LiveCableIO.localListener(ProbeInvitation.bluetoothPort)
+        let clients = try LiveCableIO.localListener(.any)
         let host = try LiveListener(listener: FixtureTLS.listener(identity: identity.identity), address: .loopback, pin: identity.pin)
         defer { host.stop(); clients.cancel(); macLink?.stop(); padLink?.stop(); macBridge?.stop(); padBridge?.stop() }
         let attachPad: @MainActor @Sendable (NWConnection) -> Void = { [self] connection in
@@ -55,7 +62,21 @@ private final class StreamCheck {
             padBridge?.start()
         }
         clients.newConnectionHandler = { connection in MainActor.assumeIsolated { attachPad(connection) } }
-        clients.start(queue: .main)
+        try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
+            clients.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    clients.stateUpdateHandler = nil
+                    ready.resume()
+                case .failed(let error), .waiting(let error):
+                    clients.stateUpdateHandler = nil
+                    ready.resume(throwing: error)
+                default: break
+                }
+            }
+            clients.start(queue: .main)
+        }
+        guard let fixturePort = clients.port else { Self.fail("Bluetooth fixture did not bind a loopback port") }
         let deadline = Task { try await Task.sleep(for: .seconds(40)); Self.fail("Stream TLS check timed out") }
         defer { deadline.cancel() }
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
@@ -64,8 +85,8 @@ private final class StreamCheck {
             host.start { [self] invite in
                 macBridge = LiveBluetoothStreamBridge(input: macInput, output: macOutput, network: LiveCableIO.localConnection(invite.port)) { _ in }
                 macBridge?.start()
-                let ble = ProbeInvitation(destination: .bluetooth(UUID()), port: ProbeInvitation.bluetoothPort, pin: invite.pin, token: invite.token)
-                let candidate = ChallengePeer.tablet(ble, interface: .loopback) { result in
+                let local = ProbeInvitation(address: .loopback, port: fixturePort, pin: invite.pin, token: invite.token)
+                let candidate = ChallengePeer.tablet(local, interface: .loopback) { result in
                     if case .failure(let error) = result { Self.fail(error.description) }
                 }
                 peer = LiveLink.start(candidate) { [self] link in

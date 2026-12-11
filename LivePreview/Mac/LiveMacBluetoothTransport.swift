@@ -18,10 +18,16 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
     private var publishing: (LiveBluetoothLane, UUID)?
     private var bridges = [UUID: (LiveBluetoothLane, LiveBluetoothStreamBridge)]()
     private var radio: CBPeripheralManager?
-    private var info: CBMutableCharacteristic?
+    private var service: CBMutableService?
+    private var publishedBeacon: LiveBluetoothAdvertisement?
     private var serviceReady = false
     private var advertisingRequested = false
     private(set) var delivered = LiveBluetoothTraffic()
+
+    var channelSummary: String? {
+        guard let beacon else { return nil }
+        return "display \(beacon.control), pairing \(beacon.pairing)"
+    }
 
     func offer(_ lane: LiveBluetoothLane, instance: UUID, port: NWEndpoint.Port,
                failure: @escaping (String) -> Void = { _ in },
@@ -47,7 +53,7 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
             if radio?.state == .poweredOn { radio?.stopAdvertising(); radio?.removeAllServices() }
             radio?.delegate = nil
             radio = nil
-            publishing = nil; info = nil; serviceReady = false; advertisingRequested = false
+            publishing = nil; service = nil; publishedBeacon = nil; serviceReady = false; advertisingRequested = false
         } else { configure() }
     }
 
@@ -83,25 +89,29 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
 
     private func configure() {
         guard let radio, radio.state == .poweredOn else { return }
-        if info == nil {
-            let value = CBMutableCharacteristic(type: LiveBluetoothAdvertisement.characteristic, properties: [.read, .notify],
-                                                value: nil, permissions: [.readable])
-            let service = CBMutableService(type: LiveBluetoothAdvertisement.service, primary: true)
-            service.characteristics = [value]
-            info = value
-            radio.add(service)
-        }
         if publishing == nil, let lane = LiveBluetoothLane.allCases.first(where: { targets[$0] != nil && targets[$0]?.psm == nil }),
            let target = targets[lane] {
             publishing = (lane, target.lease)
             radio.publishL2CAPChannel(withEncryption: true)
         }
-        if serviceReady, let value = beacon?.data, let info {
-            _ = radio.updateValue(value, for: info, onSubscribedCentrals: nil)
-            if !advertisingRequested {
-                advertisingRequested = true
-                radio.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [LiveBluetoothAdvertisement.service]])
+        // The channel list is constant for the lifetime of this GATT service. Let CoreBluetooth
+        // answer the read even when the Mac app is in the background. A new list gets a new service.
+        guard publishing == nil, let beacon, service == nil || serviceReady else { return }
+        if publishedBeacon != beacon {
+            if advertisingRequested { radio.stopAdvertising(); advertisingRequested = false }
+            if let service { radio.remove(service) }
+            let replacement = CBMutableService(type: LiveBluetoothAdvertisement.service, primary: true)
+            let types = [LiveBluetoothAdvertisement.characteristic] + beacon.discoveryUUIDs
+            replacement.characteristics = types.map {
+                CBMutableCharacteristic(type: $0, properties: [.read], value: beacon.data, permissions: [.readable])
             }
+            publishedBeacon = beacon
+            service = replacement
+            serviceReady = false
+            radio.add(replacement)
+        } else if !advertisingRequested {
+            advertisingRequested = true
+            radio.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [LiveBluetoothAdvertisement.service]])
         }
     }
 
@@ -110,7 +120,7 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
         if peripheral.state == .poweredOn { configure(); return }
         for bridge in Array(bridges.values) { bridge.1.stop() }
         for lane in Array(targets.keys) { targets[lane]?.psm = nil }
-        publishing = nil; info = nil; serviceReady = false; advertisingRequested = false
+        publishing = nil; service = nil; publishedBeacon = nil; serviceReady = false; advertisingRequested = false
         if let reason = Self.unavailable(peripheral.state) { reportFailure(reason) }
     }
 
@@ -138,20 +148,6 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
         }
         targets[lane]?.psm = psm
         configure()
-    }
-
-    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
-        guard radio === peripheral, request.characteristic.uuid == LiveBluetoothAdvertisement.characteristic,
-              let data = beacon?.data else { peripheral.respond(to: request, withResult: .attributeNotFound); return }
-        guard request.offset <= data.count else { peripheral.respond(to: request, withResult: .invalidOffset); return }
-        if request.offset == 0 { report("iPad read the Mac’s Bluetooth channel information.") }
-        request.value = Data(data.dropFirst(request.offset))
-        peripheral.respond(to: request, withResult: .success)
-    }
-
-    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        guard radio === peripheral, let value = beacon?.data, let info else { return }
-        _ = peripheral.updateValue(value, for: info, onSubscribedCentrals: nil)
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didOpen channel: CBL2CAPChannel?, error: Error?) {

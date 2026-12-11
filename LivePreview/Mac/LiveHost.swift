@@ -12,6 +12,7 @@ private struct HostReport: Codable {
     let connection: String
     let capturePhase: String
     let bluetoothControl: LiveBluetoothTraffic?
+    let bluetoothChannels: String?
 }
 
 private struct TabletInvitation: Encodable {
@@ -773,7 +774,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let status = HostReport(runID: id.uuidString, state: state, framesOffered: frames, inkUpdates: updates,
                                 strokeCount: strokes, resumeCount: resumeCount, message: text.stringValue,
                                 connection: connectionPhase, capturePhase: capturePhase,
-                                bluetoothControl: activeRoute == .bluetooth ? LiveMacBluetoothTransport.shared.traffic : nil)
+                                bluetoothControl: activeRoute == .bluetooth ? LiveMacBluetoothTransport.shared.traffic : nil,
+                                bluetoothChannels: LiveMacBluetoothTransport.shared.channelSummary)
         if let data = try? JSONEncoder().encode(status) {
             try? data.write(to: directory.appendingPathComponent("status.json"), options: .atomic)
         }
