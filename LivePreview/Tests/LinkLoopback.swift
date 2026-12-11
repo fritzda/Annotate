@@ -12,9 +12,9 @@ private final class LinkLoopback {
     private var tablet: LiveLink?
     private var pictures = [Data]()
     private var ink = [Data]()
-    private let firstPicture = Data(repeating: 0x78, count: 2 * 1024 * 1024)
+    private let firstPicture = Data(repeating: 0x78, count: 2 * 1024 * 1024 + 16)
     private let lastPicture = Data([0x11, 0x22, 0x33])
-    private let firstInk = Data(repeating: 0x7b, count: 512 * 1024)
+    private let firstInk = Data(repeating: 0x7b, count: 512 * 1024 + 32)
     private let lastInk = Data([0x5b, 0x5d])
 
     init(config: String) throws { fixture = try FixtureIdentity(config: config) }
@@ -124,14 +124,26 @@ private final class LinkLoopback {
         tablet?.onMessage = { _, _ in fail("Unexpected extra picture") }
         mac?.onClose = { _ in fail("The idle Mac disconnected before its heartbeat test") }
         tablet?.onClose = { _ in fail("The idle tablet disconnected before its heartbeat test") }
+        var expected: [(UInt8, Data)] = [(7, Data([1])), (2, Data([3])), (7, Data([4])), (2, Data([5]))]
         mac?.onMessage = { [self] type, data in
-            guard type == 2, data == Data([0x42]) else { fail("Unexpected extra ink") }
-            print("PASS idle peers remained connected beyond the silence deadline")
-            disconnectTablet()
+            guard let next = expected.first, next.0 == type, next.1 == data else { fail("Control crossed an ink update") }
+            expected.removeFirst()
+            guard expected.isEmpty else { return }
+            print("PASS ordered controls fence pending ink replacements")
+            mac?.onMessage = { [self] type, data in
+                guard type == 2, data == Data([0x42]) else { fail("Unexpected extra ink") }
+                print("PASS idle peers remained connected beyond the silence deadline")
+                disconnectTablet()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 13) { [self] in
+                tablet?.sendLatest(type: 2, data: Data([0x42]))
+            }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 13) { [self] in
-            tablet?.sendLatest(type: 2, data: Data([0x42]))
-        }
+        tablet?.sendControl(Data([1]))
+        tablet?.sendLatest(type: 2, data: Data([2]))
+        tablet?.sendLatest(type: 2, data: Data([3]))
+        tablet?.sendControl(Data([4]))
+        tablet?.sendLatest(type: 2, data: Data([5]))
     }
 
     private func disconnectTablet() {

@@ -18,8 +18,11 @@ final class LiveLink {
     private var sending = false
     private var ending: EndControl?
     private var endCompletions = [() -> Void]()
-    private var pending = [UInt8: Data]()
-    private var pendingOrder = [UInt8]()
+    private struct Record {
+        let type: UInt8
+        let data: Data
+    }
+    private var pending: [Record] = []
     private var receiveBuffer = Data()
     private var timer: DispatchSourceTimer?
     private var lastReceived = ContinuousClock.now
@@ -78,23 +81,45 @@ final class LiveLink {
 
     private static func valid(_ count: Int, type: UInt8, sender: ChallengePeer.Role) -> Bool {
         switch type {
-        case 1: sender == .mac && (1...(2 * 1024 * 1024)).contains(count)
-        case 2: sender == .iPad && (1...(512 * 1024)).contains(count)
+        case 1: sender == .mac && (1...(2 * 1024 * 1024 + 16)).contains(count)
+        case 2: sender == .iPad && (1...(512 * 1024 + 32)).contains(count)
         case 3: count == 0
         case 4: sender == .mac && (1...200).contains(count)
         case EndControl.pause.rawValue, EndControl.stop.rawValue: sender == .iPad && count == 0
+        case 7: (1...1_048_576).contains(count)
         default: false
         }
     }
 
-    /// Only a complete replacement snapshot can be queued behind the in-flight send.
+    /// Replacements can coalesce until a reliable command establishes an ordering boundary.
     func sendLatest(type: UInt8, data: Data) {
         guard !closed, ending == nil, (1...3).contains(type), Self.valid(data.count, type: type, sender: role) else { return }
-        if sending {
-            if pending.updateValue(data, forKey: type) == nil { pendingOrder.append(type) }
-        } else {
+        enqueue(type: type, data: data)
+    }
+
+    /// Selection, document commands and click transitions must arrive once, in order.
+    func sendControl(_ data: Data) {
+        guard !closed, ending == nil, Self.valid(data.count, type: 7, sender: role) else { return }
+        enqueue(type: 7, data: data)
+    }
+
+    private func enqueue(type: UInt8, data: Data) {
+        guard sending else {
             send(type: type, data: data)
+            return
         }
+        let record = Record(type: type, data: data)
+        if type != 7 {
+            let boundary = pending.lastIndex { $0.type == 7 }.map { $0 + 1 } ?? 0
+            if let prior = pending[boundary...].firstIndex(where: { $0.type == type }) {
+                pending.remove(at: prior)
+            }
+        }
+        guard pending.count < 96, pending.reduce(data.count, { $0 + $1.data.count }) <= 8 * 1024 * 1024 else {
+            close("The connection is too slow to deliver drawing commands.")
+            return
+        }
+        pending.append(record)
     }
 
     /// The server sends the next one-use ticket before handing the link to the capture engine.
@@ -128,9 +153,9 @@ final class LiveLink {
     }
 
     private func sendNext() {
-        if !pendingOrder.isEmpty {
-            let next = pendingOrder.removeFirst()
-            if let data = pending.removeValue(forKey: next) { send(type: next, data: data) }
+        if !pending.isEmpty {
+            let next = pending.removeFirst()
+            send(type: next.type, data: next.data)
         } else if let ending {
             send(type: ending.rawValue, data: Data())
         }
@@ -147,8 +172,7 @@ final class LiveLink {
         onResumeInvitation = nil
         timer?.cancel()
         timer = nil
-        pendingOrder.removeAll { type in control == .stop || type != 2 }
-        pending = pending.filter { type, _ in control == .pause && type == 2 }
+        pending.removeAll { control == .stop || ($0.type != 2 && $0.type != 7) }
         if !sending { sendNext() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in close("Disconnected.") }
     }
@@ -223,7 +247,6 @@ final class LiveLink {
         timer?.cancel()
         timer = nil
         pending.removeAll()
-        pendingOrder.removeAll()
         receiveBuffer = Data()
         connection.stateUpdateHandler = nil
         connection.cancel()

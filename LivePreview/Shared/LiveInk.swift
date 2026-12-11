@@ -1,18 +1,24 @@
 import Foundation
 
-struct LiveInkPoint: Codable {
+struct LiveInkPoint: Codable, Equatable, Sendable {
     let x: Double
     let y: Double
 }
 
-struct LiveInkStroke: Codable {
+enum LiveInkShape: String, Codable, Sendable, CaseIterable {
+    case polyline, rectangle, filledRectangle, ellipse, filledEllipse, line, arrow
+}
+
+struct LiveInkStroke: Codable, Equatable, Sendable {
     let points: [LiveInkPoint]
     /// Diameter relative to the width of the selected display.
     let width: Double
     let color: [Double]
+    /// Absent for sampled PencilKit strokes, including documents from the first preview.
+    var shape: LiveInkShape? = nil
 }
 
-struct LiveInk: Codable {
+struct LiveInk: Codable, Equatable, Sendable {
     let strokes: [LiveInkStroke]
 
     static let maximumStrokes = 256
@@ -20,15 +26,20 @@ struct LiveInk: Codable {
     static let maximumBytes = 512 * 1024
 
     static func read(_ bytes: Data) -> Self? {
-        guard bytes.count <= maximumBytes, let ink = try? JSONDecoder().decode(Self.self, from: bytes),
-              ink.strokes.count <= maximumStrokes else { return nil }
-        var count = 0
-        for stroke in ink.strokes {
-            count += stroke.points.count
-            guard count <= maximumPoints, !stroke.points.isEmpty, (0...1).contains(stroke.width), stroke.width > 0,
-                  stroke.color.count == 4, stroke.color.allSatisfy({ (0...1).contains($0) }),
-                  stroke.points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return nil }
-        }
+        guard bytes.count <= maximumBytes, let ink = try? JSONDecoder().decode(Self.self, from: bytes), ink.isValid else { return nil }
         return ink
+    }
+
+    var isValid: Bool {
+        guard strokes.count <= Self.maximumStrokes else { return false }
+        var count = 0
+        for stroke in strokes {
+            count += stroke.points.count
+            guard count <= Self.maximumPoints, !stroke.points.isEmpty, (0...1).contains(stroke.width), stroke.width > 0,
+                  stroke.color.count == 4, stroke.color.allSatisfy({ (0...1).contains($0) }),
+                  stroke.points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return false }
+            if let shape = stroke.shape, shape != .polyline && stroke.points.count != 2 { return false }
+        }
+        return true
     }
 }
