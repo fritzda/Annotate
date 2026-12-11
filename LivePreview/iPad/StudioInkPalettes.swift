@@ -35,9 +35,13 @@ final class StudioInkPalettes: LiveStudioFeature {
         if !Self.presets.indices.contains(selection.palette) { selection.palette = 0 }
         if !(0..<5).contains(selection.slot) { selection.slot = 0 }
         studio.color = swatch(selection.slot)
+        studio.onPickerInkColor = { [weak self] in self?.rememberPickerColor($0) }
+    }
+    private func hex(at slot: Int) -> UInt32 {
+        selection.edits["\(selection.palette).\(slot)"] ?? Self.presets[selection.palette].hex[slot]
     }
     func swatch(_ slot: Int) -> UIColor {
-        let n = selection.edits[String(selection.palette) + "." + String(slot)] ?? Self.presets[selection.palette].hex[slot]
+        let n = hex(at: slot)
         return UIColor(red: CGFloat((n >> 16) & 255) / 255, green: CGFloat((n >> 8) & 255) / 255,
                        blue: CGFloat(n & 255) / 255, alpha: 1)
     }
@@ -53,9 +57,13 @@ final class StudioInkPalettes: LiveStudioFeature {
     }
     private func select(slot: Int) {
         selection.slot = slot
+        saveSelection()
+        studio.setInkColor(swatch(slot))
+    }
+
+    private func saveSelection() {
         preference.value = selection
         updateButtons()
-        studio.setInkColor(swatch(slot))
     }
     private func preset(_ index: Int) {
         selection.palette = index
@@ -72,10 +80,23 @@ final class StudioInkPalettes: LiveStudioFeature {
     }
 
     func setSelectedColor(_ color: UIColor) {
-        let components = CanvasInk.color(color)
-        let rgb = components.prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
-        selection.edits["\(selection.palette).\(selection.slot)"] = rgb
+        selection.edits["\(selection.palette).\(selection.slot)"] = Self.hex(color)
         select(slot: selection.slot)
+    }
+
+    private static func hex(_ color: UIColor) -> UInt32 {
+        CanvasInk.color(color).prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
+    }
+
+    private func rememberPickerColor(_ color: UIColor) {
+        let rgb = Self.hex(color)
+        guard hex(at: selection.slot) != rgb else { return }
+        if let match = Self.presets[selection.palette].hex.indices.first(where: { hex(at: $0) == rgb }) {
+            selection.slot = match
+        } else {
+            selection.edits["\(selection.palette).\(selection.slot)"] = rgb
+        }
+        saveSelection()
     }
     func paletteMenu() -> UIMenu {
         let presets = Self.presets.enumerated().map { index, preset in
