@@ -8,6 +8,36 @@ The Mac display picker stays available during a share. Choosing a different moni
 
 The Mac connection picker can move an active share between **Local Wi-Fi** and **Nearby Wi-Fi**. The direct cable build also offers **USB-C Cable**. The iPad receives the new invitation over its existing authenticated connection and authenticates again before video resumes. If the old connection has already gone away and its address changes, choose a route on the Mac and deliver its new invitation.
 
+## Control the Mac cursor
+
+Use the directly distributed Mac host for cursor control. Build it with `LIVE_MAC_PROFILE=direct-cable` for either Wi-Fi or USB. Apple lists cross-app assistive Accessibility among the App Sandbox restrictions. [Apple’s App Sandbox guidance](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox)
+
+After video appears, open **Annotate Live** in the Mac menu bar and select **Allow iPad Cursor on Shared Display**. Grant Annotate Live Accessibility access if macOS asks, then choose the menu command again. Tap **Mac cursor** on the iPad. Touch or hover with a compatible Pencil to position the pointer directly on that display. Tap to click, double-tap to double-click, or hold briefly and slide to drag. Lifting drops the item. The display grant lets you click between ordinary Mac app windows. The local host and system privacy controls are excluded.
+
+For a single document, bring a Safari, Preview, Finder or TextEdit window forward and choose **Allow iPad Cursor in Frontmost Window** in the status menu. This grant follows that document and ends when focus changes. Either grant ends on disconnection, a display switch or permission loss. A held drag renews every 100 ms and releases after 500 ms without a valid move or hold.
+
+Choose **Settings → Trackpad gestures → Always On** to use gestures while drawing. **Cursor Only** is the default. Single-finger and Pencil drawing keep their normal ink behavior with a drawing tool selected.
+
+| iPad gesture | Mac action |
+| --- | --- |
+| Two-finger slide | Native horizontal and vertical wheel scrolling with the display grant. The window grant moves the accessible scroll bar under the gesture when it exposes a writable value. |
+| Two-finger tap | Optional native secondary click. A compatible Pencil can also use its barrel double-tap at the recent cursor position. |
+| Pinch or spread | Step the foreground Safari or Preview document's Zoom Out or Zoom In command. |
+| Two-finger double-tap | Optional Smart Zoom alternative. Toggle one app zoom step in Safari or Preview. |
+| Two-finger twist | Optional Preview Rotate Left or Rotate Right command, one quarter-turn per gesture. |
+| Three-finger horizontal swipe | Safari or Finder Back/Forward, or Preview Previous/Next Page, when the OS delivers the gesture to the canvas. |
+
+Zoom, rotation and navigation use enabled English-language app menu commands in the foreground window under the gesture. Native trackpad magnification, content-aware Smart Zoom, continuous rotation, Mission Control, Spaces and other OS-reserved gestures are unavailable. The fixture constructs real Quartz records without posting input. Physical gesture effects in third-party windows require a separate user-operated check. [Safari gesture and shortcut reference](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac) · [Preview shortcut reference](https://support.apple.com/guide/preview/keyboard-shortcuts-cpprvw0003/mac)
+
+Run the input fixture from the repository root on a Mac.
+
+```sh
+xcrun swiftc -swift-version 6 -parse-as-library LivePreview/Shared/LiveTrackpad.swift \
+  LivePreview/Mac/TrackpadWindow.swift LivePreview/Mac/TrackpadDisplay.swift \
+  LivePreview/Tests/TrackpadChecks.swift -o /tmp/annotate-trackpad-check
+/tmp/annotate-trackpad-check
+```
+
 ## Signed-device result
 
 On December 11, 2026, an M4 Mac running macOS 26.7.3 streamed its selected display to an A16 iPad running iPadOS 26.6.1 over **Local Wi-Fi**. The iPad presented changing video at 1440 × 936. The tester drew a circle and a star with a finger and used Apple Pencil to annotate bullet points. The iPad counted four Pencil contacts and two finger contacts. The Mac received 49 drawing updates, and both devices reported six strokes. The tester then erased the drawing. Both devices returned to zero strokes while video continued.
