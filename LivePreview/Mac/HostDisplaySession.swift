@@ -1,6 +1,40 @@
 import AppKit
 import ColorSync
 
+/// Retain Mac additions across iPad snapshots that were already in flight when the mouse
+/// was released. Once a committed snapshot contains its ID, future edits can remove it.
+struct MacInkAdditions {
+    private var epoch: UUID?
+    private var pending = [LiveInkStroke]()
+
+    mutating func add(_ stroke: LiveInkStroke, to drawing: LiveInk, epoch: UUID) -> LiveInk? {
+        if epoch != self.epoch { pending = []; self.epoch = epoch }
+        guard stroke.macID != nil else { return nil }
+        let result = LiveInk(strokes: drawing.strokes + [stroke])
+        guard (try? LiveDisplayInkUpdate.encode(result, isPreview: false)) != nil else { return nil }
+        pending.append(stroke)
+        return result
+    }
+
+    mutating func merge(_ drawing: LiveInk, epoch: UUID, preview: Bool) -> LiveInk {
+        guard self.epoch == epoch, !pending.isEmpty else { return drawing }
+        let present = Set(drawing.strokes.compactMap(\.macID))
+        if !preview { pending.removeAll { $0.macID.map(present.contains) == true } }
+        var result = drawing
+        for mark in pending where mark.macID.map(present.contains) != true {
+            let candidate = LiveInk(strokes: result.strokes + [mark])
+            if (try? LiveDisplayInkUpdate.encode(candidate, isPreview: preview)) != nil { result = candidate }
+        }
+        return result
+    }
+
+    mutating func reject(_ id: UUID, epoch: UUID) -> Bool {
+        guard self.epoch == epoch, let index = pending.firstIndex(where: { $0.macID == id }) else { return false }
+        pending.remove(at: index)
+        return true
+    }
+}
+
 /// One particular attachment, display mode and coordinate system approved at the Mac.
 struct HostDisplayGrant: Equatable {
     let id: CGDirectDisplayID

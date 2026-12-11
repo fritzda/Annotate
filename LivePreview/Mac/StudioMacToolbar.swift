@@ -11,6 +11,8 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
     private let width = NSSlider(value: 4, minValue: 1, maxValue: 32, target: nil, action: nil)
     private weak var surface: LiveMacInk?
     private var epoch: UUID?
+    private var peerInkEpoch: UUID?
+    private var lastPreview = -Double.infinity
     private var points: [LiveInkPoint] = []
     private var open = false
     private let shapes: [LiveInkShape] = [.polyline,.line,.arrow,.rectangle,.filledRectangle,.ellipse,.filledEllipse]
@@ -59,25 +61,46 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
         displayChanged()
     }
     @objc private func changeMode() { displayChanged() }
+
+    func receive(_ command: LiveStudioCommand) -> Bool {
+        switch command.kind {
+        case "studio.macInkReady":
+            peerInkEpoch = command.epoch
+        case "studio.macInkDeclined":
+            if let data = command.payload, let id = try? JSONDecoder().decode(UUID.self, from: data) {
+                studio.host.rejectMacStroke(id, epoch: command.epoch)
+            }
+        default: return false
+        }
+        return true
+    }
+
     func displayChanged() {
         surface?.setEditor(nil)
-        surface?.showDraft(nil)
         points.removeAll()
         surface = nil
         epoch = nil
-        mode.isEnabled = studio.host.activeDisplayEpoch != nil
-        guard open, mode.state == .on, let current = studio.host.activeDisplayEpoch,
+        mode.isEnabled = studio.link != nil && studio.host.activeDisplayEpoch != nil
+        guard mode.isEnabled, open, mode.state == .on, let current = studio.host.activeDisplayEpoch,
               let overlay = studio.host.activeOverlay else { return }
         epoch = current
         surface = overlay
         overlay.setEditor { [weak self] phase, point in self?.draw(phase, at: point) }
     }
     private func draw(_ phase: LiveMacInk.EditPhase, at point: LiveInkPoint) {
-        guard let epoch, studio.host.activeDisplayEpoch == epoch, studio.host.activeScreen != nil,
+        guard phase != .cancelled, let epoch, studio.host.activeDisplayEpoch == epoch,
               let current = studio.host.activeDrawing, current.strokes.count < LiveInk.maximumStrokes,
               let surface, let screen = studio.host.activeScreen,
-              let tint = color.color.usingColorSpace(.sRGB) else { return }
-        if phase == .began { points.removeAll(keepingCapacity: true) }
+              let tint = color.color.usingColorSpace(.sRGB) else {
+            surface?.showLocalDraft(nil)
+            if let epoch, !points.isEmpty { sendDraft(nil, epoch: epoch) }
+            points.removeAll()
+            return
+        }
+        if phase == .began {
+            points.removeAll(keepingCapacity: true)
+            lastPreview = -.infinity
+        }
         let index = tool.indexOfSelectedItem
         guard shapes.indices.contains(index) else { return }
         let shape = shapes[index]
@@ -85,13 +108,41 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
             if points.count >= 1024 { points = stride(from: 0, to: points.count, by: 2).map { points[$0] } }
             if points.last != point { points.append(point) }
         } else { points = [points.first ?? point,point] }
-        let mark = LiveInkStroke(points: points, width: width.doubleValue / max(1,screen.frame.width),
+        var mark = LiveInkStroke(points: points, width: width.doubleValue / max(1,screen.frame.width),
                                  color: [tint.redComponent,tint.greenComponent,tint.blueComponent,tint.alphaComponent], shape: shape)
         if phase == .ended {
-            surface.showDraft(nil)
-            let next = LiveInk(strokes: current.strokes + [mark])
-            guard next.isValid, let bytes = try? JSONEncoder().encode(next), bytes.count <= LiveInk.maximumBytes else { return }
-            studio.host.replaceActiveDrawing(next)
-        } else { surface.showDraft(mark) }
+            defer { points.removeAll(keepingCapacity: true) }
+            surface.showLocalDraft(nil)
+            if peerInkEpoch == epoch, let link = studio.link {
+                mark.macID = UUID()
+                let command = LiveStudioCommand(kind: "studio.macInk", epoch: epoch, stroke: mark)
+                if let bytes = try? JSONEncoder().encode(command), studio.host.addMacStroke(mark, epoch: epoch) {
+                    link.sendControl(bytes)
+                } else { sendDraft(nil, epoch: epoch) }
+            } else {
+                // Older iPads understand a fresh display baseline.
+                let next = LiveInk(strokes: current.strokes + [mark])
+                if (try? LiveDisplayInkUpdate.encode(next, isPreview: false)) != nil { studio.host.replaceActiveDrawing(next) }
+            }
+        } else {
+            surface.showLocalDraft(mark)
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastPreview >= 1.0 / 15 {
+                lastPreview = now
+                if mark.points.count > 24 {
+                    let step = (mark.points.count + 22) / 23
+                    var sample = stride(from: 0, to: mark.points.count - 1, by: step).map { mark.points[$0] }
+                    sample.append(point)
+                    mark = LiveInkStroke(points: sample, width: mark.width, color: mark.color, shape: shape)
+                }
+                sendDraft(mark, epoch: epoch)
+            }
+        }
+    }
+
+    private func sendDraft(_ stroke: LiveInkStroke?, epoch: UUID) {
+        guard peerInkEpoch == epoch, let link = studio.link else { return }
+        let command = LiveStudioCommand(kind: "studio.macDraft", epoch: epoch, stroke: stroke)
+        if let bytes = try? JSONEncoder().encode(command) { link.sendMacInkPreview(bytes) }
     }
 }

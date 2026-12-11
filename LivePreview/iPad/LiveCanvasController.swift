@@ -659,6 +659,8 @@ private extension LiveCanvasController {
             }
             recoverTransport(flushOldLink: true)
         } else {
+            if let command = LiveStudioCommand.read(bytes, epoch: activeDisplayEpoch),
+               studio?.receiveMacInk(command) == true { return }
             try onAdditionalControl?(bytes)
         }
     }

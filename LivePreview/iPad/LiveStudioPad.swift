@@ -18,6 +18,8 @@ final class LiveStudioPad {
     private(set) var tool: LiveStudioTool = .pen
     private(set) var vectors: [LiveInkStroke] = []
     private(set) var draft: LiveInkStroke?
+    private var macDraft: LiveInkStroke?
+    private var announcedMacInkEpoch: UUID?
     private var epoch: UUID?
     private var anchor: LiveInkPoint?
     private var lastDraftSent = -Double.infinity
@@ -145,7 +147,30 @@ final class LiveStudioPad {
         vectors = strokes
         anchor = nil
         draft = nil
+        macDraft = nil
         displayVectors()
+    }
+
+    func receiveMacInk(_ command: LiveStudioCommand) -> Bool {
+        switch command.kind {
+        case "studio.macDraft":
+            macDraft = command.stroke
+        case "studio.macInk":
+            guard let mark = command.stroke, mark.shape != nil, let id = mark.macID else { return false }
+            macDraft = nil
+            if !vectors.contains(where: { $0.macID == id }) {
+                let next = LiveInk(strokes: input.committed + vectors + [mark])
+                if ready, (try? LiveDisplayInkUpdate.encode(next, isPreview: false)) != nil {
+                    vectors.append(mark)
+                    input.synchronizeMacVector()
+                } else {
+                    send("macInkDeclined", payload: try? JSONEncoder().encode(id))
+                }
+            }
+        default: return false
+        }
+        displayVectors()
+        return true
     }
 
     func replaceVectors(_ strokes: [LiveInkStroke]) {
@@ -158,8 +183,13 @@ final class LiveStudioPad {
         if epoch != controller.activeDisplayEpoch || !ready {
             anchor = nil
             draft = nil
+            macDraft = nil
             displayVectors()
             epoch = controller.activeDisplayEpoch
+        }
+        if ready, let epoch = controller.activeDisplayEpoch, announcedMacInkEpoch != epoch {
+            send("macInkReady")
+            announcedMacInkEpoch = epoch
         }
         scroll.isHidden = !ready
         surface.toolbarInset = ready ? 54 : 0
@@ -195,7 +225,7 @@ final class LiveStudioPad {
     }
 
     private func displayVectors() {
-        overlay.strokes = vectors + (draft.map { [$0] } ?? [])
+        overlay.strokes = vectors + [draft, macDraft].compactMap { $0 }
     }
 
     private func cancelDraft() {

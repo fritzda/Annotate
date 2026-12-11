@@ -73,6 +73,14 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         publishCommitted()
     }
 
+    /// A Mac vector can arrive during a Pencil drag. Echo the previous committed
+    /// PencilKit drawing and keep its active recognizer and pending commit intact.
+    func synchronizeMacVector() {
+        let vectors = additionalStrokes?() ?? []
+        onCommitted?(committedDrawing.strokes.count + vectors.count)
+        send(committed, vectors: vectors, isPreview: false)
+    }
+
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard canvas.isUserInteractionEnabled else { return }
         if previewTool != nil, canvas.drawing.strokes.count == previewBaseCount { return }
