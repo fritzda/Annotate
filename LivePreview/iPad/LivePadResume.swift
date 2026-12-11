@@ -3,7 +3,7 @@ import Network
 
 /// In-memory authorization for one display share. Each authenticated connection rotates its ticket.
 struct LivePadResume {
-    private let endpoint: NWEndpoint
+    private let destination: ProbeInvitation.Destination
     private let port: NWEndpoint.Port
     private let pin: Data
     private var lastToken: Data
@@ -11,14 +11,14 @@ struct LivePadResume {
     private(set) var deadline: ContinuousClock.Instant?
 
     init(_ initial: ProbeInvitation) {
-        endpoint = initial.endpoint
+        destination = initial.destination
         port = initial.port
         pin = initial.pin
         lastToken = initial.token
     }
 
     mutating func accept(_ next: ProbeInvitation) -> Bool {
-        guard ticket == nil, next.endpoint == endpoint, next.port == port, next.pin == pin,
+        guard ticket == nil, next.destination == destination, next.port == port, next.pin == pin,
               next.token != lastToken else { return false }
         ticket = next
         return true

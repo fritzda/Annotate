@@ -7,10 +7,21 @@ app="$out/ScreenProbe.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/swift-modules"
 cp "$base/Mac/Info.plist" "$app/Contents/Info.plist"
 cp "$tls/fixture.cnf" "$app/Contents/Resources/fixture.cnf"
+case "${LIVE_MAC_PROFILE:-sandbox}" in
+    sandbox) set -- ;;
+    direct-cable)
+        set -- -D LIVE_DIRECT_CABLE_HOST
+        /usr/libexec/PlistBuddy -c 'Add :AnnotateDirectCableHost bool true' "$app/Contents/Info.plist"
+        ;;
+    *) echo "Use LIVE_MAC_PROFILE=sandbox or direct-cable." >&2; exit 2 ;;
+esac
 xcrun --sdk macosx swiftc -target arm64-apple-macosx14.0 -swift-version 6 -O -parse-as-library \
-    -module-cache-path "$out/swift-modules" "$base"/Mac/*.swift "$base"/Shared/*.swift \
+    "$@" -module-cache-path "$out/swift-modules" "$base"/Mac/*.swift "$base"/Shared/*.swift \
     "$tls/Device/Challenge.swift" "$tls/Device/FixtureTLS.swift" "$tls/FixtureIdentity.swift" \
     "$tls/HostInterface.swift" -o "$app/Contents/MacOS/screen"
-codesign --force --timestamp=none --options runtime --sign "${LIVE_SIGN_IDENTITY:--}" \
-    --entitlements "$base/Mac/LiveMac.entitlements" "$app"
+set --
+if [ "${LIVE_MAC_PROFILE:-sandbox}" = sandbox ]; then
+    set -- --entitlements "$base/Mac/LiveMac.entitlements"
+fi
+codesign --force --timestamp=none --options runtime --sign "${LIVE_SIGN_IDENTITY:--}" "$@" "$app"
 codesign --verify --strict "$app"

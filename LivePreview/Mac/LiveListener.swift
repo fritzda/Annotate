@@ -9,6 +9,7 @@ final class LiveListener {
     private let listener: NWListener
     private let destination: ProbeInvitation.Destination
     private let pin: Data
+    private var cable: LiveMacCableTransport?
     private var phase = Phase.idle
     private var listenerReady = false
     private var registered = false
@@ -34,6 +35,15 @@ final class LiveListener {
         let instance = UUID()
         let listener = try FixtureTLS.peerToPeerListener(identity: identity, instance: instance)
         try self.init(listener: listener, destination: .bonjour(instance), pin: pin)
+    }
+
+    convenience init(cableID: UUID, identity: sec_identity_t, pin: Data) throws {
+        guard LiveMacCableTransport.isAvailable else {
+            throw ProbeFailure("USB sharing requires the directly distributed cable-capable Mac host.")
+        }
+        let socket = try FixtureTLS.listener(identity: identity)
+        try self.init(listener: socket, destination: .cable(cableID), pin: pin)
+        cable = LiveMacCableTransport()
     }
 
     convenience init(listener: NWListener, address: IPv4Address, pin: Data) throws {
@@ -105,7 +115,11 @@ final class LiveListener {
         guard phase == .starting, listenerReady else { return }
         if case .bonjour = destination, !registered { return }
         guard let port = listener.port else { fail("The listener has no bound port."); return }
-        let invitation = nextInvitation(port: port)
+        if case .cable(let sessionID) = destination {
+            cable?.onStatus = { [weak self] message in self?.onDiagnostic?(message) }
+            cable?.start(sessionID: sessionID, controlPort: port)
+        }
+        let invitation = nextInvitation(port: cable == nil ? port : ProbeInvitation.cablePort)
         credential = invitation
         phase = .offered
         let deliver = onInvitation
@@ -212,6 +226,8 @@ final class LiveListener {
         onReady = nil
         onError = nil
         onDiagnostic = nil
+        cable?.stop()
+        cable = nil
         listener.cancel()
         challenge?.cancel()
         challenge = nil

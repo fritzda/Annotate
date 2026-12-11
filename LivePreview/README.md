@@ -26,6 +26,12 @@ When you switch iPad apps, the Mac pauses its video and keeps the drawing visibl
 
 ## Interaction and video
 
+The USB transport uses one iPad application port and two local-only TCP endpoints. The Mac selects an attached USB device from its system multiplexer, connects to the foreground iPad app, and forwards the iPad's TLS connection to the Mac's loopback-only listener. Both peers still check the TLS certificate and invitation before sharing. Cable discovery can fail when the Mac app's sandbox denies access to the system multiplexer. The system socket protocol used by this transport is undocumented by Apple. [USB multiplexing protocol implementation](https://github.com/libimobiledevice/libusbmuxd)
+
+To build the cable-capable Mac variant, set `LIVE_MAC_PROFILE=direct-cable` and `LIVE_SIGN_IDENTITY` when invoking `build-mac.sh`. This produces a hardened, directly distributed Mac host. The default `sandbox` profile offers Wi-Fi. On the M4, the same inventory probe saw one USB device as an ordinary Mac executable and failed with the shipping App Sandbox entitlements. Both variants still require local Screen Recording approval. The iPad app uses its normal sandbox for both routes. A public direct release also needs Developer ID signing and notarization.
+
+Before a display share exists, open the locally authorized pairing service with `LiveMacCableTransport.startPairing(sessionID:port:)`. The iPad calls `LivePadCableTransport.startDiscovery()`, selects the offered session with `selectCandidate(_:)`, then connects its own authenticated client to the candidate's loopback endpoint. Call `stop()` when setup ends. An offer carries a routing identifier. A pairing service must supply its own endpoint authentication. The live display path uses `LiveListener(cableID:identity:pin:)` and `LiveLink.connect(invitation:onReady:onError:)` for the same operation.
+
 Sidecar provides a reference for drawing against the visible Mac image. Continuity Markup provides a reference for seeing edits on both devices. This build puts a transparent native PencilKit canvas over an aspect-fitted GPU video surface. ScreenCaptureKit and VideoToolbox produce H.264 pictures on the Mac. Independent pictures and bounded, latest-frame delivery let the receiver skip old video while the iPad continues drawing. [Apple’s Sidecar guide](https://support.apple.com/en-us/102597) · [Apple’s Continuity Markup guide](https://support.apple.com/guide/mac-help/mchl9aebdc99/mac) · [PencilKit](https://developer.apple.com/documentation/pencilkit)
 
 The wire format for this signed test carries H.264 frames to the iPad and bounded, normalized drawing snapshots to the Mac. The Mac overlay renders centerlines with color and width. The iPad retains PencilKit’s brush rendering. End-to-end latency and the availability of a cable-only media path need separate measurements.
@@ -38,9 +44,23 @@ From the repository root, compile and run the localhost fixture. It exercises Bo
 build_dir=$(mktemp -d)
 xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
     LivePreview/Tests/LinkLoopback.swift LivePreview/Shared/LiveLink.swift \
-    LivePreview/Mac/LiveListener.swift Experiments/M0/TLS/FixtureIdentity.swift \
+    LivePreview/Mac/LiveListener.swift LivePreview/Mac/LiveMacCableTransport.swift \
+    LivePreview/Shared/LiveCableTransport.swift Experiments/M0/TLS/FixtureIdentity.swift \
     Experiments/M0/TLS/Device/Challenge.swift Experiments/M0/TLS/Device/FixtureTLS.swift \
     -o "$build_dir/LinkLoopback"
 "$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf
 "$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf --expiry
+```
+
+The cable fixture uses both production relays and a loopback substitute for the physical USB hop. On the M4 it verified the pinned TLS 1.3 exporter and delivered 1,100,013 synthetic picture bytes and 401,007 returning ink bytes. A separate read-only query to the real Mac service reported one attached USB device. Signed application transport and rendered video on the physical iPad require an integrated device run.
+
+```sh
+xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
+    LivePreview/Tests/CableTransportChecks.swift LivePreview/iPad/LivePadCableTransport.swift \
+    LivePreview/Shared/LiveCableTransport.swift LivePreview/Mac/LiveMacCableTransport.swift \
+    LivePreview/Mac/LiveListener.swift LivePreview/Shared/LiveLink.swift \
+    Experiments/M0/TLS/FixtureIdentity.swift Experiments/M0/TLS/Device/Challenge.swift \
+    Experiments/M0/TLS/Device/FixtureTLS.swift -o "$build_dir/CableTransportChecks"
+"$build_dir/CableTransportChecks" Experiments/M0/TLS/fixture.cnf
+"$build_dir/CableTransportChecks" --inventory
 ```
