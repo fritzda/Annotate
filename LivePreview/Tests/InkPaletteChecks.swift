@@ -2,6 +2,15 @@ import PencilKit
 import UIKit
 
 /// Runs offscreen with the iPad app sources on a UIKit target, including Mac Catalyst.
+/// From the repository root on macOS, the following builds and runs the check.
+///
+///     sdk=$(xcrun --sdk macosx --show-sdk-path)
+///     support="$sdk/System/iOSSupport"
+///     xcrun swiftc -swift-version 6 -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-macabi" \
+///       -Fsystem "$support/System/Library/Frameworks" -I "$support/usr/include" -L "$support/usr/lib" \
+///       LivePreview/iPad/*.swift LivePreview/Shared/*.swift Experiments/M0/TLS/Device/Challenge.swift \
+///       Experiments/M0/TLS/Device/FixtureTLS.swift LivePreview/Tests/InkPaletteChecks.swift -o "$TMPDIR/InkPaletteChecks"
+///     "$TMPDIR/InkPaletteChecks"
 @main @MainActor
 private enum InkPaletteChecks {
     static func main() {
@@ -53,7 +62,47 @@ private enum InkPaletteChecks {
         let previousVersion = StudioInkPalettes(studio: studio, defaults: defaults)
         expectSelection(2, in: previousVersion.toolbarButtons())
         precondition(activePreset(in: previousVersion) == "Pastel" && rgb(studio.color) == 0x112233)
+        if #available(iOS 18, *) { checkPencilPicker(controller, inks: previousVersion, defaults: defaults) }
         print("PASS five slots, visible light/dark swatches, selected pixels and accessibility, active marker ink, per-preset edits and saved selections")
+    }
+
+    @available(iOS 18, *)
+    private static func checkPencilPicker(_ controller: LiveCanvasController, inks: StudioInkPalettes, defaults: UserDefaults) {
+        let studio = controller.studio!
+        let picker = controller.picker
+        studio.select(.pen)
+        let savedStyle = studio.style
+        defer { studio.style = savedStyle }
+        studio.style = { $0 == .marker ? (13.25, 0.55) : (4, 1) }
+        choose("Essentials", in: inks)
+        let buttons = inks.toolbarButtons()
+        buttons[3].sendActions(for: .touchUpInside)
+        precondition(rgb((picker.selectedToolItem as! PKToolPickerInkingItem).inkingTool.color) == 0x1BA75B)
+
+        let marker = picker.toolItems.compactMap { $0 as? PKToolPickerInkingItem }.first { $0.inkingTool.inkType == .marker }!
+        picker.selectedToolItemIdentifier = marker.identifier
+        precondition(studio.tool == .marker)
+        precondition(rgb((studio.canvas.tool as! PKInkingTool).color) == 0x1BA75B)
+        precondition(rgb(marker.inkingTool.color) == 0x1BA75B)
+        precondition(abs(marker.inkingTool.width - 13.25) < 0.01 && abs(marker.inkingTool.color.cgColor.alpha - 0.55) < 0.01)
+        editNativeMarker(picker, color: inks.swatch(2))
+        expectSelection(2, in: buttons)
+        precondition(rgb(studio.color) == 0x1767D5)
+        editNativeMarker(picker, color: UIColor(red: 0.4, green: 0.6, blue: 0.8, alpha: 0.5))
+        precondition(rgb(inks.swatch(2)) == 0x6699CC && rgb(inks.swatch(3)) == 0x1BA75B)
+        let native = studio.canvas.tool as! PKInkingTool
+        precondition(native.width == 18 && abs(native.color.cgColor.alpha - 0.5) < 0.01)
+        let restored = StudioInkPalettes(studio: studio, defaults: defaults)
+        expectSelection(2, in: restored.toolbarButtons())
+        precondition(rgb(studio.color) == 0x6699CC)
+        let eraser = picker.toolItems.first { $0 is PKToolPickerEraserItem }!
+        picker.selectedToolItemIdentifier = eraser.identifier
+        precondition(studio.tool == .eraser && rgb(studio.color) == 0x6699CC)
+        print("PASS Apple picker tool and swatch synchronization, stored custom ink, width and opacity")
+    }
+
+    private static func editNativeMarker(_ picker: PKToolPicker, color: UIColor) {
+        picker.selectedTool = PKInkingTool(.marker, color: color, width: 18)
     }
 
     private static func choose(_ name: String, in inks: StudioInkPalettes) {

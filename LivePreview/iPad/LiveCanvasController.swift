@@ -3,7 +3,7 @@ import PencilKit
 import UIKit
 
 @MainActor
-final class LiveCanvasController: UIViewController {
+final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private let surface = LiveCanvasSurface()
     private lazy var input = LiveCanvasInput(canvas: surface.canvas)
     private let statusLabel = UILabel()
@@ -11,7 +11,7 @@ final class LiveCanvasController: UIViewController {
     private let displayButton = UIButton(type: .system)
     private let optionsButton = UIButton(type: .system)
     private let connectionButton = UIButton(type: .system)
-    private let picker: PKToolPicker = {
+    let picker: PKToolPicker = {
         if #available(iOS 18, *) {
             return PKToolPicker(toolItems: [
                 PKToolPickerInkingItem(type: .pen, color: .systemRed),
@@ -112,6 +112,7 @@ final class LiveCanvasController: UIViewController {
         picker.showsDrawingPolicyControls = false
         picker.colorUserInterfaceStyle = .light
         picker.addObserver(surface.canvas)
+        picker.addObserver(self)
         input.onSnapshot = { [weak self] bytes, isPreview in
             guard let self, let epoch = activeDisplayEpoch, displayReady else { return }
             let scoped = LiveDisplayPacket.wrap(bytes, epoch: epoch)
@@ -515,9 +516,22 @@ final class LiveCanvasController: UIViewController {
 
     @objc private func showTools() {
         guard surface.canvas.isUserInteractionEnabled else { return }
-        studio?.select(.pen)
+        if studio?.tool.isPencilKit == false { studio?.select(.pen) }
         picker.setVisible(true, forFirstResponder: surface.canvas)
         surface.canvas.becomeFirstResponder()
+    }
+
+    func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {
+        if #unavailable(iOS 18) { studio?.acceptPickerTool(toolPicker.selectedTool) }
+    }
+
+    @available(iOS 18, *)
+    func toolPickerSelectedToolItemDidChange(_ toolPicker: PKToolPicker) {
+        if let ink = toolPicker.selectedToolItem as? PKToolPickerInkingItem {
+            studio?.acceptPickerTool(ink.inkingTool)
+        } else if let eraser = toolPicker.selectedToolItem as? PKToolPickerEraserItem {
+            studio?.acceptPickerTool(eraser.eraserTool)
+        }
     }
 
     private func updateControls() {

@@ -22,6 +22,8 @@ final class LiveStudioPad {
     private var anchor: LiveInkPoint?
     private var lastDraftSent = -Double.infinity
     var color: UIColor = .systemRed
+    var onPickerInkColor: ((UIColor) -> Void)?
+    private var updatingPicker = false
     var style: ((LiveStudioTool) -> (width: CGFloat, opacity: CGFloat))?
     var cursorDiameter: ((LiveStudioTool) -> CGFloat)?
     var shapes: [LiveStudioTool: LiveInkShape] = [:]
@@ -81,11 +83,40 @@ final class LiveStudioPad {
         let inkColor = color.withAlphaComponent(style.opacity)
         switch tool {
         case .pen, .marker:
-            canvas.tool = PKInkingTool(tool == .pen ? .pen : .marker, color: inkColor, width: style.width)
-        case .eraser: canvas.tool = PKEraserTool(.vector)
+            setPencilTool(PKInkingTool(tool == .pen ? .pen : .marker, color: inkColor, width: style.width))
+        case .eraser: setPencilTool(PKEraserTool(.vector))
         default: break
         }
         applyVisibility()
+    }
+
+    private func setPencilTool(_ value: any PKTool) {
+        // Selecting an item by identifier alone leaves its existing color and width in the picker.
+        updatingPicker = true
+        controller.picker.selectedTool = value
+        canvas.tool = value
+        updatingPicker = false
+    }
+
+    func acceptPickerTool(_ value: any PKTool) {
+        guard !updatingPicker, tool.isPencilKit else { return }
+        if var ink = value as? PKInkingTool {
+            let next: LiveStudioTool = ink.inkType == .marker ? .marker : .pen
+            if tool == next {
+                color = ink.color.withAlphaComponent(1)
+                onPickerInkColor?(color)
+            } else {
+                tool = next
+                ink.color = color.withAlphaComponent(currentStyle.opacity)
+                ink.width = currentStyle.width
+                setPencilTool(ink)
+            }
+        } else if value is PKEraserTool {
+            tool = .eraser
+        } else {
+            return
+        }
+        refresh()
     }
 
     func setInkColor(_ value: UIColor) {
