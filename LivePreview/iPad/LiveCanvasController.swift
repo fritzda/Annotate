@@ -8,6 +8,7 @@ final class LiveCanvasController: UIViewController {
     private lazy var input = LiveCanvasInput(canvas: surface.canvas)
     private let statusLabel = UILabel()
     private let toolsButton = UIButton(type: .system)
+    private let displayButton = UIButton(type: .system)
     private let optionsButton = UIButton(type: .system)
     private let connectionButton = UIButton(type: .system)
     private let picker: PKToolPicker = {
@@ -40,6 +41,30 @@ final class LiveCanvasController: UIViewController {
     private var pendingVideo: Data?
     private var report: LivePadStatus?
     private var lastSignature: UInt64?
+    private var selection = LivePadDisplaySelection()
+    private var drawings = LivePadDrawings()
+    private var pendingBaseline: LiveInk?
+    private(set) var displayReady = false
+    var studio: LiveStudioPad?
+    var additionalDrawingOptions: (() -> [UIMenuElement])?
+    var onAdditionalControl: ((Data) throws -> Void)?
+    var onVectorRestore: (([LiveInkStroke]) -> Void)?
+    var activeDisplayID: UUID? { selection.active?.id }
+    var activeDisplayDocumentID: UUID? { selection.active?.documentID }
+    var activeDisplayEpoch: UUID? { selection.active == nil ? nil : selection.lastEpoch }
+    private var liveStatus: String { selection.active.map { "Live · \($0.name)" } ?? "Live" }
+
+    func sendFeatureControl(_ bytes: Data) {
+        guard displayReady, activeDisplayEpoch != nil, !inBackground, !obscured else { return }
+        link?.sendControl(bytes)
+    }
+
+    func refreshDrawingOptions() { updateMenu() }
+
+    func dismissNativePicker() {
+        picker.setVisible(false, forFirstResponder: surface.canvas)
+        surface.canvas.resignFirstResponder()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -54,14 +79,18 @@ final class LiveCanvasController: UIViewController {
         toolsButton.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
         toolsButton.accessibilityLabel = "Show drawing tools"
         toolsButton.addTarget(self, action: #selector(showTools), for: .touchUpInside)
+        displayButton.setImage(UIImage(systemName: "display.2"), for: .normal)
+        displayButton.accessibilityLabel = "Choose Mac display"
+        displayButton.accessibilityIdentifier = "liveDisplayPicker"
+        displayButton.showsMenuAsPrimaryAction = true
         optionsButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
         optionsButton.accessibilityLabel = "Drawing options"
         optionsButton.showsMenuAsPrimaryAction = true
         connectionButton.addTarget(self, action: #selector(changeConnection), for: .touchUpInside)
-        let bar = UIStackView(arrangedSubviews: [statusLabel, toolsButton, optionsButton, connectionButton])
+        let bar = UIStackView(arrangedSubviews: [statusLabel, displayButton, toolsButton, optionsButton, connectionButton])
         bar.spacing = 8
         bar.alignment = .center
-        for button in [toolsButton, optionsButton, connectionButton] {
+        for button in [displayButton, toolsButton, optionsButton, connectionButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
@@ -83,13 +112,18 @@ final class LiveCanvasController: UIViewController {
         picker.showsDrawingPolicyControls = false
         picker.colorUserInterfaceStyle = .light
         picker.addObserver(surface.canvas)
-        input.onSnapshot = { [weak self] bytes in self?.link?.sendLatest(type: 2, data: bytes) }
+        input.onSnapshot = { [weak self] bytes, isPreview in
+            guard let self, let epoch = activeDisplayEpoch, displayReady else { return }
+            let scoped = LiveDisplayPacket.wrap(bytes, epoch: epoch)
+            if isPreview { link?.sendLatest(type: 2, data: scoped) }
+            else { link?.sendInkCommit(scoped) }
+        }
         input.onCommitted = { [weak self] count in
             guard let self, let report, report.record.strokeCount != count else { return }
             report.record.strokeCount = count
             report.save()
             updateMenu()
-            statusLabel.text = count >= LiveInk.maximumStrokes ? "Stroke limit reached" : "Live"
+            statusLabel.text = count >= LiveInk.maximumStrokes ? "Stroke limit reached" : liveStatus
         }
         input.onContact = { [weak self] type in
             guard let self, sessionID != nil, let report else { return }
@@ -109,6 +143,8 @@ final class LiveCanvasController: UIViewController {
         events.addObserver(self, selector: #selector(locked), name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         events.addObserver(self, selector: #selector(unlocked), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         events.addObserver(self, selector: #selector(sceneClosed(_:)), name: UIScene.didDisconnectNotification, object: nil)
+        studio = LiveStudioPad(controller: self, surface: surface, input: input)
+        updateControls()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -154,7 +190,7 @@ final class LiveCanvasController: UIViewController {
         guard UIApplication.shared.isProtectedDataAvailable else { locked(); return }
         if sessionID != nil || closingPause != nil { allowPauseFlush() }
         input.synchronize()
-        releaseVideo()
+        resetDisplayConnection()
         report.record.pauseCount += 1
         report.record.authenticated = false
         report.record.state = "paused"
@@ -181,7 +217,6 @@ final class LiveCanvasController: UIViewController {
         if authorization == nil { connectIfInvited(); return }
         if let id = sessionID, !awaitingPauseTicket {
             decodeNext(id: id)
-            if surface.canvas.isUserInteractionEnabled { showTools() }
         } else { resumeIfReady() }
     }
 
@@ -298,15 +333,26 @@ final class LiveCanvasController: UIViewController {
                 if awaitingPauseTicket { pauseConnection() }
             }
             connection.onMessage = { [weak self] type, bytes in
-                guard let self, sessionID == id, type == 1, !inBackground, !awaitingPauseTicket else { return }
-                report?.record.receivedFrames += 1
-                report?.save()
-                pendingVideo = bytes
-                decodeNext(id: id)
+                guard let self, sessionID == id, !inBackground, !awaitingPauseTicket else { return }
+                if type == 7 {
+                    do { try receiveControl(bytes) }
+                    catch { finish(state: "failed", message: "Invalid Mac control message", reason: "control") }
+                } else if type == 1 {
+                    if selection.lastEpoch == nil, selection.catalog.isEmpty {
+                        finish(state: "failed", message: "Update Annotate Live on your Mac to share a display.",
+                               reason: "displayProtocol")
+                        return
+                    }
+                    guard let packet = LiveDisplayPacket.unwrap(bytes), selection.accepts(packet.epoch) else { return }
+                    report?.record.receivedFrames += 1
+                    report?.save()
+                    pendingVideo = packet.payload
+                    decodeNext(id: id)
+                }
             }
             connection.onClose = { [weak self] _ in
                 guard let self, sessionID == id else { return }
-                finish(state: "failed", message: "Mac disconnected", reason: "disconnected")
+                recoverTransport()
             }
             connection.startReading()
         }, onError: { [weak self] reason in
@@ -358,17 +404,17 @@ final class LiveCanvasController: UIViewController {
         }
     }
 
-    private func prepareVideo(id: UUID) -> Bool {
+    private func prepareVideo(id: UUID, epoch: UUID) -> Bool {
         if decoder != nil { return true }
         guard let device = MTLCreateSystemDefaultDevice(), let video = LiveVideoView(device: device) else {
             finish(state: "failed", message: "Video display unavailable", reason: "render")
             return false
         }
         video.onPresented = { [weak self] width, height, signature in
-            self?.presented(id: id, width: width, height: height, signature: signature)
+            self?.presented(id: id, epoch: epoch, width: width, height: height, signature: signature)
         }
         video.onError = { [weak self] in
-            guard let self, sessionID == id, !obscured, !inBackground else { return }
+            guard let self, sessionID == id, selection.accepts(epoch), !obscured, !inBackground else { return }
             finish(state: "failed", message: "Video display unavailable", reason: "render")
         }
         surface.install(video)
@@ -378,13 +424,13 @@ final class LiveCanvasController: UIViewController {
 
     private func decodeNext(id: UUID) {
         guard !obscured, !inBackground, !awaitingPauseTicket, decodeTask == nil, let bytes = pendingVideo,
-              prepareVideo(id: id), let decoder else { return }
+              let epoch = activeDisplayEpoch, prepareVideo(id: id, epoch: epoch), let decoder else { return }
         pendingVideo = nil
         decodeTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             do {
                 let frame = try await decoder.decode(bytes)
-                guard let self, sessionID == id, !Task.isCancelled, !inBackground, !awaitingPauseTicket else { return }
+                guard let self, sessionID == id, selection.accepts(epoch), !Task.isCancelled, !inBackground, !awaitingPauseTicket else { return }
                 if obscured {
                     pendingVideo = pendingVideo ?? bytes
                     decodeTask = nil
@@ -395,29 +441,35 @@ final class LiveCanvasController: UIViewController {
                 decodeTask = nil
                 decodeNext(id: id)
             } catch {
-                guard let self, sessionID == id, !Task.isCancelled, !inBackground, !awaitingPauseTicket else { return }
+                guard let self, sessionID == id, selection.accepts(epoch), !Task.isCancelled, !inBackground, !awaitingPauseTicket else { return }
                 finish(state: "failed", message: "Couldn’t decode the shared display", reason: "decode")
             }
         }
     }
 
-    private func presented(id: UUID, width: Int, height: Int, signature: UInt64) {
-        guard sessionID == id, !inBackground, !awaitingPauseTicket, let report else { return }
-        let first = !surface.canvas.isUserInteractionEnabled
+    private func presented(id: UUID, epoch: UUID, width: Int, height: Int, signature: UInt64) {
+        guard sessionID == id, selection.accepts(epoch), !inBackground, !awaitingPauseTicket, let report else { return }
+        let first = !displayReady
         report.record.renderedFrames += 1
         if let lastSignature, lastSignature != signature { report.record.changedFrames += 1 }
         lastSignature = signature
         report.record.videoWidth = width
         report.record.videoHeight = height
         if first {
+            guard let descriptor = selection.active, let baseline = pendingBaseline else { return }
+            let freehand = baseline.strokes.filter { $0.shape == nil }
+            let native = drawings.drawing(for: descriptor.documentID, strokes: freehand, size: surface.canvas.bounds.size)
+            input.restore(native, strokes: freehand)
+            onVectorRestore?(baseline.strokes.filter { $0.shape != nil })
+            pendingBaseline = nil
+            displayReady = true
+            report.record.strokeCount = baseline.strokes.count
             report.record.state = "live"
             report.record.phase = "displaying"
-            statusLabel.text = "Live"
+            statusLabel.text = liveStatus
             surface.canvas.isUserInteractionEnabled = true
             UIApplication.shared.isIdleTimerDisabled = true
             updateControls()
-            if !obscured { showTools() }
-            if report.record.resumeCount > 0 { input.synchronize(force: true) }
         }
         report.save(immediately: first)
     }
@@ -439,10 +491,8 @@ final class LiveCanvasController: UIViewController {
         challenge?.cancel()
         challenge = nil
         endBackgroundWork()
-        releaseVideo()
-        lastSignature = nil
-        input.reset()
-        surface.reset()
+        resetDisplayConnection()
+        drawings = LivePadDrawings()
         report?.record.state = state
         report?.record.authenticated = false
         report?.record.reason = reason
@@ -465,16 +515,19 @@ final class LiveCanvasController: UIViewController {
 
     @objc private func showTools() {
         guard surface.canvas.isUserInteractionEnabled else { return }
+        studio?.select(.pen)
         picker.setVisible(true, forFirstResponder: surface.canvas)
         surface.canvas.becomeFirstResponder()
     }
 
     private func updateControls() {
-        toolsButton.isEnabled = surface.canvas.isUserInteractionEnabled
-        optionsButton.isEnabled = surface.canvas.isUserInteractionEnabled
+        toolsButton.isEnabled = displayReady
+        optionsButton.isEnabled = displayReady || studio != nil
         connectionButton.setTitle(authorization == nil ? "Connect" : "Stop", for: .normal)
         connectionButton.tintColor = authorization == nil ? .systemBlue : .systemRed
+        updateDisplayMenu()
         updateMenu()
+        studio?.refresh()
     }
 
     private func updateMenu() {
@@ -488,7 +541,129 @@ final class LiveCanvasController: UIViewController {
         let clear = UIAction(title: "Clear drawing", image: UIImage(systemName: "trash"), attributes: .destructive) {
             [weak self] _ in self?.input.clear()
         }
-        if canvas.drawing.strokes.isEmpty { clear.attributes.insert(.disabled) }
-        optionsButton.menu = UIMenu(children: [finger, clear])
+        if !displayReady || canvas.drawing.strokes.isEmpty { clear.attributes.insert(.disabled) }
+        optionsButton.menu = UIMenu(children: [finger, clear] + (additionalDrawingOptions?() ?? []))
+    }
+}
+
+private extension LiveCanvasController {
+    func updateDisplayMenu() {
+        let rows = selection.catalog
+        displayButton.isHidden = rows.isEmpty
+        displayButton.isEnabled = link != nil && selection.lastEpoch != nil && selection.pending == nil
+        displayButton.accessibilityValue = selection.active?.name
+        displayButton.menu = UIMenu(title: "Mac displays", children: rows.enumerated().map { index, row in
+            let duplicates = rows.filter { $0.name == row.name }.count > 1
+            let title = duplicates ? "\(row.name) (\(index + 1))" : row.name
+            let action = UIAction(title: title, state: selection.active?.id == row.id ? .on : .off) { [weak self] _ in
+                self?.selectDisplay(row.id)
+            }
+            action.subtitle = "\(Int(row.width)) × \(Int(row.height))"
+            return action
+        })
+    }
+
+    func selectDisplay(_ id: UUID) {
+        guard link != nil, !inBackground, !obscured, selection.pending == nil, selection.active?.id != id,
+              selection.catalog.contains(where: { $0.id == id }) else { return }
+        let previous = selection.active
+        // The reliable request follows this last committed snapshot on the authenticated stream.
+        input.synchronize(force: true)
+        guard let request = selection.request(id) else { return }
+        fenceDisplay(previous)
+        statusLabel.text = "Switching display…"
+        updateControls()
+        do { link?.sendControl(try request.encode()) }
+        catch { finish(state: "failed", message: "Couldn’t switch displays", reason: "displayRequest") }
+    }
+
+    func receiveControl(_ bytes: Data) throws {
+        if let command = try LiveDisplayControl.decode(bytes) {
+            switch command {
+            case .catalog(let rows):
+                let previous = selection.active
+                selection.replaceCatalog(rows)
+                if previous != nil, selection.active == nil {
+                    fenceDisplay(previous)
+                    statusLabel.text = "Choose a shared display"
+                }
+                drawings.keep(Set(rows.map(\.documentID)))
+            case let .activate(id, epoch, ink):
+                let previous = selection.active
+                var next = selection
+                guard let row = next.activate(id, epoch: epoch)
+                else { throw ProbeFailure("The Mac activated an unavailable display.") }
+                selection.suspend()
+                fenceDisplay(previous)
+                selection = next
+                _ = surface.configure(for: row)
+                pendingBaseline = ink
+                statusLabel.text = "Waiting for \(row.name)…"
+                link?.sendControl(try LiveDisplayControl.acknowledge(display: id, epoch: epoch).encode())
+            case .suspended:
+                let previous = selection.active
+                selection.suspend()
+                fenceDisplay(previous)
+                statusLabel.text = "Choose a shared display"
+            case .awaitSelection(let epoch):
+                let previous = selection.active
+                selection.awaitSelection(epoch: epoch)
+                fenceDisplay(previous)
+                statusLabel.text = "Choose a shared display"
+            case .acknowledge, .select: throw ProbeFailure("Unexpected Mac display request.")
+            }
+            updateControls()
+        } else if let invitation = try LiveRouteHandoff.decode(bytes) {
+            guard !obscured, !inBackground, authorization?.redirect(to: invitation) == true else {
+                throw ProbeFailure("Invalid Mac route invitation.")
+            }
+            recoverTransport(flushOldLink: true)
+        } else {
+            try onAdditionalControl?(bytes)
+        }
+    }
+
+    func fenceDisplay(_ previous: LiveDisplayDescriptor?) {
+        if displayReady, let previous {
+            drawings.remember(previous.documentID, input: input, size: surface.canvas.bounds.size)
+        }
+        displayReady = false
+        pendingBaseline = nil
+        lastSignature = nil
+        releaseVideo()
+        surface.canvas.drawingGestureRecognizer.isEnabled = false
+        input.reset()
+        surface.reset()
+        onVectorRestore?([])
+        surface.canvas.drawingGestureRecognizer.isEnabled = true
+    }
+
+    func resetDisplayConnection() {
+        let previous = selection.active
+        selection = LivePadDisplaySelection()
+        fenceDisplay(previous)
+    }
+
+    func recoverTransport(flushOldLink: Bool = false) {
+        guard UIApplication.shared.isProtectedDataAvailable, authorization?.ticket != nil,
+              let deadline = authorization?.pause(), authorization?.hasExpired() == false else {
+            finish(state: "stopped", message: "Mac disconnected", reason: "disconnected")
+            return
+        }
+        if flushOldLink { input.synchronize(force: true) }
+        resetDisplayConnection()
+        armExpiry(deadline)
+        report?.record.authenticated = false
+        report?.record.state = "resuming"
+        report?.save(immediately: true)
+        statusLabel.text = "Reconnecting to Mac…"
+        updateControls()
+        if flushOldLink {
+            pauseConnection()
+        } else {
+            sessionID = nil
+            link = nil
+            resumeIfReady()
+        }
     }
 }

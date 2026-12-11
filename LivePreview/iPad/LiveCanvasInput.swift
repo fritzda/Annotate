@@ -4,17 +4,19 @@ import UIKit
 @MainActor
 final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
     private let canvas: PKCanvasView
-    private let encoder = JSONEncoder()
-    private var committed = [LiveInkStroke]()
+    private(set) var committed = [LiveInkStroke]()
+    private(set) var committedDrawing = PKDrawing()
     private var previewPoints = [LiveInkPoint]()
     private var previewTool: PKInkingTool?
     private var previewBaseCount = 0
     private var lastPreview = -Double.infinity
-    private var lastSent: Data?
+    private var lastSent: LiveInk?
+    private var lastWasPreview = false
     private var reconcile: Task<Void, Never>?
-    var onSnapshot: ((Data) -> Void)?
+    var onSnapshot: ((Data, Bool) -> Void)?
     var onContact: ((UITouch.TouchType) -> Void)?
     var onCommitted: ((Int) -> Void)?
+    var additionalStrokes: (() -> [LiveInkStroke])?
 
     init(canvas: PKCanvasView) {
         self.canvas = canvas
@@ -42,8 +44,18 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         previewTool = nil
         previewPoints = []
         committed = []
+        committedDrawing = PKDrawing()
         lastSent = nil
+        lastWasPreview = false
         lastPreview = -.infinity
+    }
+
+    func restore(_ drawing: PKDrawing, strokes: [LiveInkStroke]) {
+        reset()
+        canvas.drawing = drawing
+        canvas.undoManager?.removeAllActions()
+        committedDrawing = drawing
+        committed = strokes
     }
 
     func clear() {
@@ -68,7 +80,13 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        guard canvas.isUserInteractionEnabled else { return }
         scheduleCommit()
+    }
+
+    func previewVectors(_ transient: [LiveInkStroke]) {
+        guard canvas.isUserInteractionEnabled else { return }
+        send(committed, vectors: (additionalStrokes?() ?? []) + transient, isPreview: true)
     }
 
     private func scheduleCommit() {
@@ -87,13 +105,18 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         previewPoints = []
         previewTool = nil
         var drawing = canvas.drawing
-        if drawing.strokes.count > LiveInk.maximumStrokes {
-            drawing = PKDrawing(strokes: Array(drawing.strokes.prefix(LiveInk.maximumStrokes)))
+        let vectors = additionalStrokes?() ?? []
+        let limit = max(0, LiveInk.maximumStrokes - vectors.count)
+        if drawing.strokes.count > limit {
+            drawing = PKDrawing(strokes: Array(drawing.strokes.prefix(limit)))
             canvas.drawing = drawing
         }
-        committed = CanvasInk.committed(drawing, in: canvas.bounds.size)
-        onCommitted?(drawing.strokes.count)
-        send(committed)
+        if committedDrawing != drawing {
+            committedDrawing = drawing
+            committed = CanvasInk.committed(drawing, in: canvas.bounds.size)
+        }
+        onCommitted?(drawing.strokes.count + vectors.count)
+        send(committed, vectors: vectors, isPreview: false)
     }
 
     @objc private func drawingGesture(_ gesture: UIGestureRecognizer) {
@@ -105,7 +128,8 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
                 reconcile = nil
                 publishCommitted()
             }
-            guard let ink = canvas.tool as? PKInkingTool, committed.count < LiveInk.maximumStrokes else { return }
+            guard let ink = canvas.tool as? PKInkingTool,
+                  committed.count + (additionalStrokes?().count ?? 0) < LiveInk.maximumStrokes else { return }
             previewTool = ink
             previewBaseCount = canvas.drawing.strokes.count
             previewPoints = []
@@ -134,13 +158,30 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         lastPreview = now
         let stroke = LiveInkStroke(points: previewPoints, width: CanvasInk.width(tool.width, in: size),
                                    color: CanvasInk.color(tool.color))
-        send(committed + [stroke])
+        send(committed + [stroke], vectors: additionalStrokes?() ?? [], isPreview: true)
     }
 
-    private func send(_ strokes: [LiveInkStroke]) {
-        guard let bytes = try? encoder.encode(LiveInk(strokes: strokes)), bytes.count <= LiveInk.maximumBytes,
-              bytes != lastSent else { return }
-        lastSent = bytes
-        onSnapshot?(bytes)
+    private func send(_ strokes: [LiveInkStroke], vectors: [LiveInkStroke], isPreview: Bool) {
+        guard vectors.count <= LiveInk.maximumStrokes, strokes.count + vectors.count <= LiveInk.maximumStrokes else { return }
+        var sampled = strokes
+        while true {
+            let ink = LiveInk(strokes: sampled + vectors)
+            guard ink != lastSent || isPreview != lastWasPreview else { return }
+            if let bytes = try? LiveDisplayInkUpdate.encode(ink, isPreview: isPreview) {
+                if !isPreview { committed = sampled }
+                lastSent = ink
+                lastWasPreview = isPreview
+                onSnapshot?(bytes, isPreview)
+                return
+            }
+            // Preserve every object and both endpoints when detail must fit alongside stored vectors.
+            guard sampled.contains(where: { $0.points.count > 2 }) else { return }
+            sampled = sampled.map { stroke in
+                guard stroke.points.count > 2, let end = stroke.points.last else { return stroke }
+                var points = stride(from: 0, to: stroke.points.count - 1, by: 2).map { stroke.points[$0] }
+                points.append(end)
+                return LiveInkStroke(points: points, width: stroke.width, color: stroke.color)
+            }
+        }
     }
 }
