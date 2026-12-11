@@ -2,5 +2,5 @@ import Foundation
 
 @MainActor
 enum LiveStudioFeatures {
-    static let types: [any LiveStudioFeature.Type] = []
+    static let types: [any LiveStudioFeature.Type] = [StudioMarkupStyles.self]
 }
