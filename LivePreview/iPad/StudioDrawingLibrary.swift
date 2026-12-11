@@ -69,6 +69,7 @@ private struct DrawingLibrarySheet: View {
     let target: LibraryDisplayTarget
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @FocusState private var nameFocused: Bool
     @State private var names: [String]?
     @State private var busy = false
     @State private var errorMessage: String?
@@ -80,6 +81,7 @@ private struct DrawingLibrarySheet: View {
                 if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
                 if mode == .save {
                     TextField("Drawing name", text: $name)
+                        .focused($nameFocused)
                         .submitLabel(.done)
                         .accessibilityIdentifier("libraryDrawingName")
                 } else if let names {
@@ -106,7 +108,10 @@ private struct DrawingLibrarySheet: View {
         }
         .interactiveDismissDisabled(busy)
         .task {
-            guard mode == .restore else { return }
+            if mode == .save {
+                nameFocused = true
+                return
+            }
             busy = true
             defer { busy = false }
             do { names = try await DrawingLibrary.shared.names() }
