@@ -44,6 +44,10 @@ When you switch iPad apps, the Mac pauses video and keeps the drawing visible. T
 
 ## Interaction and video
 
+**Bluetooth** uses public CoreBluetooth LE connection-oriented L2CAP. Select **Bluetooth** on the Mac, then open **Connect → Find Macs over Bluetooth** on the iPad. Allow Bluetooth on both devices and approve the system pairing prompt if it appears. The Mac publishes an encrypted channel for the normal pairing protocol and a separate encrypted channel for the display session. Wi-Fi discovery, USB pairing and Bluetooth pairing can run independently. The display channel carries the existing pinned TLS 1.3 session, including video, ink and authorized controls. Both Mac build profiles support this route.
+
+Bluetooth capture targets two frames per second, a 512-pixel longest edge and 160 kbit/s H.264. Actual performance depends on the radio. Each endpoint's aggregate `bluetoothControl.fromRadio` and `toRadio` counters measure bytes on the display channel, independently of setup traffic. The local fixture tests partial reads and writes through both production stream bridges. A physical run must show increasing counters and changing rendered frames before reporting device performance. [Apple L2CAP channels](https://developer.apple.com/documentation/corebluetooth/cbl2capchannel)
+
 The USB transport uses one iPad application port and two local-only TCP endpoints. The Mac selects an attached USB device from its system multiplexer, connects to the foreground iPad app, and forwards the iPad's TLS connection to the Mac's loopback-only listener. Both peers still check the TLS certificate and invitation before sharing. Cable discovery can fail when the Mac app's sandbox denies access to the system multiplexer. The system socket protocol used by this transport is undocumented by Apple. [USB multiplexing protocol implementation](https://github.com/libimobiledevice/libusbmuxd)
 
 To build the cable-capable Mac variant, set `LIVE_MAC_PROFILE=direct-cable` and `LIVE_SIGN_IDENTITY` when invoking `build-mac.sh`. This produces a hardened, directly distributed Mac host. The default `sandbox` profile offers Wi-Fi. On the M4, the same inventory probe saw one USB device as an ordinary Mac executable and failed with the shipping App Sandbox entitlements. Both variants still require local Screen Recording approval. The iPad app uses its normal sandbox for both routes. A public direct release also needs Developer ID signing and notarization.
@@ -64,6 +68,7 @@ The pairing fixture runs both production protocol roles, the USB setup relays, a
 build_dir=$(mktemp -d)
 xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
     LivePreview/Shared/LivePair*.swift LivePreview/Shared/LiveCableTransport.swift LivePreview/Shared/LiveLink.swift \
+    LivePreview/Shared/LiveBluetoothTransport.swift LivePreview/Mac/LiveMacBluetoothTransport.swift \
     LivePreview/Mac/LiveMacCableTransport.swift LivePreview/Mac/LiveListener.swift LivePreview/iPad/LivePadCableTransport.swift \
     Experiments/M0/TLS/Device/Challenge.swift Experiments/M0/TLS/Device/FixtureTLS.swift Experiments/M0/TLS/FixtureIdentity.swift \
     LivePreview/Tests/PairingChecks.swift -o "$build_dir/PairingChecks"
@@ -74,6 +79,7 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
 build_dir=$(mktemp -d)
 xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
     LivePreview/Tests/LinkLoopback.swift LivePreview/Shared/LiveLink.swift \
+    LivePreview/Shared/LiveBluetoothTransport.swift LivePreview/Mac/LiveMacBluetoothTransport.swift \
     LivePreview/Mac/LiveListener.swift LivePreview/Mac/LiveMacCableTransport.swift \
     LivePreview/Shared/LiveCableTransport.swift Experiments/M0/TLS/FixtureIdentity.swift \
     Experiments/M0/TLS/Device/Challenge.swift Experiments/M0/TLS/Device/FixtureTLS.swift \
@@ -87,12 +93,25 @@ The cable fixture uses both production relays and a loopback substitute for the 
 ```sh
 xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
     LivePreview/Tests/CableTransportChecks.swift LivePreview/iPad/LivePadCableTransport.swift \
+    LivePreview/Shared/LiveBluetoothTransport.swift LivePreview/Mac/LiveMacBluetoothTransport.swift \
     LivePreview/Shared/LiveCableTransport.swift LivePreview/Mac/LiveMacCableTransport.swift \
     LivePreview/Mac/LiveListener.swift LivePreview/Shared/LiveLink.swift \
     Experiments/M0/TLS/FixtureIdentity.swift Experiments/M0/TLS/Device/Challenge.swift \
     Experiments/M0/TLS/Device/FixtureTLS.swift -o "$build_dir/CableTransportChecks"
 "$build_dir/CableTransportChecks" Experiments/M0/TLS/fixture.cnf
 "$build_dir/CableTransportChecks" --inventory
+```
+
+The Bluetooth fixture passes pinned TLS and checks 163,871 picture bytes and 82,459 returning ink bytes through bounded Foundation streams.
+
+```sh
+xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
+    LivePreview/Tests/BluetoothTransportChecks.swift LivePreview/Shared/LiveBluetoothTransport.swift \
+    LivePreview/Mac/LiveMacBluetoothTransport.swift LivePreview/Shared/LiveCableTransport.swift \
+    LivePreview/Mac/LiveMacCableTransport.swift LivePreview/Mac/LiveListener.swift LivePreview/Shared/LiveLink.swift \
+    Experiments/M0/TLS/FixtureIdentity.swift Experiments/M0/TLS/Device/Challenge.swift \
+    Experiments/M0/TLS/Device/FixtureTLS.swift -o "$build_dir/BluetoothTransportChecks"
+"$build_dir/BluetoothTransportChecks" Experiments/M0/TLS/fixture.cnf
 ```
 
 ## Signed USB result

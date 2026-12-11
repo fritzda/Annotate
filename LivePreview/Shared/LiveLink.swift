@@ -28,6 +28,7 @@ final class LiveLink {
     private var receiveBuffer = Data()
     private var timer: DispatchSourceTimer?
     private var lastReceived = ContinuousClock.now
+    var usesBluetooth = false
 
     private init(authenticated connection: NWConnection, role: ChallengePeer.Role) {
         self.connection = connection
@@ -39,32 +40,44 @@ final class LiveLink {
     @discardableResult
     static func connect(invitation: ProbeInvitation, onReady: @escaping (LiveLink) -> Void,
                         onError: @escaping (String) -> Void) -> ChallengePeer {
-        let interface: NWInterface.InterfaceType? = invitation.usesCable ? .loopback : (invitation.usesBonjour ? nil : .wifi)
+        let bridged = invitation.usesCable || invitation.usesBluetooth
+        let interface: NWInterface.InterfaceType? = bridged ? .loopback : (invitation.usesBonjour ? nil : .wifi)
 #if os(iOS)
-        let lease = invitation.usesCable ? UUID() : nil
+        let lease = bridged ? UUID() : nil
+        let release: () -> Void = {
+            guard let lease else { return }
+            if invitation.usesBluetooth { LivePadBluetoothTransport.shared.release(lease) }
+            else { LivePadCableTransport.shared.release(lease: lease) }
+        }
 #endif
         let peer = ChallengePeer.tablet(invitation, interface: interface) { result in
             if case .failure(let error) = result {
 #if os(iOS)
-                if let lease { LivePadCableTransport.shared.release(lease: lease) }
+                release()
 #endif
                 onError(error.description)
             }
         }
 #if os(iOS)
-        if case .cable(let id) = invitation.destination, let lease {
-            LivePadCableTransport.shared.prepare(sessionID: id, lease: lease) { [weak peer] result in
+        if let lease {
+            let ready: (Result<Void, Error>) -> Void = { [weak peer] result in
                 guard let peer else { return }
                 switch result {
                 case .success:
                     start(peer) { link in
-                        link.releaseTransport = { LivePadCableTransport.shared.release(lease: lease) }
+                        link.usesBluetooth = invitation.usesBluetooth
+                        link.releaseTransport = release
                         onReady(link)
                     }
                 case .failure(let error):
-                    LivePadCableTransport.shared.release(lease: lease)
+                    release()
                     onError(String(describing: error))
                 }
+            }
+            if case .bluetooth(let id) = invitation.destination {
+                LivePadBluetoothTransport.shared.prepare(.control, id: id, lease: lease, completion: ready)
+            } else if case .cable(let id) = invitation.destination {
+                LivePadCableTransport.shared.prepare(sessionID: id, lease: lease, completion: ready)
             }
             return peer
         }
@@ -252,8 +265,8 @@ final class LiveLink {
     }
 
     private func readChunk(_ count: Int, done: @escaping @MainActor (Data) -> Void) {
-        let remaining = min(count - receiveBuffer.count, 64 * 1024)
-        connection.receive(minimumIncompleteLength: remaining, maximumLength: remaining) { [weak self] data, _, eof, error in
+        let remaining = min(count - receiveBuffer.count, usesBluetooth ? 4096 : 64 * 1024)
+        connection.receive(minimumIncompleteLength: usesBluetooth ? 1 : remaining, maximumLength: remaining) { [weak self] data, _, eof, error in
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { return }
                 guard error == nil, let data, !data.isEmpty else {
@@ -261,6 +274,7 @@ final class LiveLink {
                     return
                 }
                 self.receiveBuffer.append(data)
+                if self.usesBluetooth { self.lastReceived = .now }
                 if self.receiveBuffer.count == count {
                     let bytes = self.receiveBuffer
                     self.receiveBuffer = Data()

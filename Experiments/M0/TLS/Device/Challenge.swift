@@ -7,8 +7,10 @@ struct ProbeInvitation {
         case address(IPv4Address)
         case bonjour(UUID)
         case cable(UUID)
+        case bluetooth(UUID)
     }
     static let cablePort: NWEndpoint.Port = 52570
+    static let bluetoothPort: NWEndpoint.Port = 52572
     let destination: Destination
     let port: NWEndpoint.Port
     let pin: Data
@@ -35,6 +37,11 @@ struct ProbeInvitation {
         return false
     }
 
+    var usesBluetooth: Bool {
+        if case .bluetooth = destination { return true }
+        return false
+    }
+
     var endpoint: NWEndpoint {
         switch destination {
         case .address(let address):
@@ -44,6 +51,8 @@ struct ProbeInvitation {
                      domain: "local.", interface: nil)
         case .cable:
             .hostPort(host: .ipv4(.loopback), port: Self.cablePort)
+        case .bluetooth:
+            .hostPort(host: .ipv4(.loopback), port: Self.bluetoothPort)
         }
     }
 
@@ -64,6 +73,7 @@ struct ProbeInvitation {
         case .address(let address): route = ["M0TLS1", address.rawValue.map(String.init).joined(separator: ".")]
         case .bonjour(let name): route = ["LIVEP2P1", name.uuidString.lowercased()]
         case .cable(let id): route = ["LIVEUSB1", id.uuidString.lowercased()]
+        case .bluetooth(let id): route = ["LIVEBLE1", id.uuidString.lowercased()]
         }
         return (route + [String(port.rawValue), pin.base64EncodedString(), token.base64EncodedString()]).joined(separator: "|")
     }
@@ -87,6 +97,10 @@ struct ProbeInvitation {
             guard port == cablePort, let id = UUID(uuidString: fields[1]),
                   id.uuidString.lowercased() == fields[1] else { break }
             return Self(destination: .cable(id), port: port, pin: pin, token: token)
+        case "LIVEBLE1":
+            guard port == bluetoothPort, let id = UUID(uuidString: fields[1]),
+                  id.uuidString.lowercased() == fields[1] else { break }
+            return Self(destination: .bluetooth(id), port: port, pin: pin, token: token)
         default: break
         }
         throw ProbeFailure("Enter the complete private invitation from the Mac.")
@@ -174,6 +188,7 @@ final class ChallengePeer {
     private var nonce = Data()
     private var pinCheck: PinObservation?
     private var mayWaitForPermission = false
+    var handshakeSeconds = 5
     private var observation = ChallengeDiagnostics()
     var onObservation: ((ChallengeDiagnostics) -> Void)?
     private var lastReported: ChallengeDiagnostics?
@@ -204,6 +219,7 @@ final class ChallengePeer {
         let peer = ChallengePeer(role: .iPad, connection: connection, token: invitation.token, report: report)
         peer.pinCheck = check
         peer.mayWaitForPermission = interface == .wifi || invitation.usesBonjour
+        if invitation.usesBluetooth { peer.handshakeSeconds = 18 }
         check.changed = { [weak peer] in peer?.publish() }
         return peer
     }
@@ -263,7 +279,7 @@ final class ChallengePeer {
             }
         }
         connection.start(queue: .main)
-        deadline(seconds: mayWaitForPermission ? 60 : 5)
+        deadline(seconds: mayWaitForPermission ? 60 : handshakeSeconds)
     }
 
     private func deadline(seconds: Int) {

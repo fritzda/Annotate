@@ -67,6 +67,7 @@ final class LivePadStatus {
         var resumeCount = 0
         var challenge: ChallengeDiagnostics?
         var receivedFrames = 0
+        var bluetoothControl: LiveBluetoothTraffic?
         var decodedFrames = 0
         var renderedFrames = 0
         var changedFrames = 0
@@ -98,6 +99,7 @@ final class LivePadStatus {
             delayed?.cancel()
             delayed = nil
             record.updatedAt = Date()
+            if record.bluetoothControl != nil { record.bluetoothControl = LivePadBluetoothTransport.shared.traffic }
             previousWrite = now
             if let data = try? encoder.encode(record) { try? data.write(to: destination, options: .atomic) }
         } else if delayed == nil {

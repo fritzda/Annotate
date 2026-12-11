@@ -71,7 +71,7 @@ final class LiveDisplayCapture {
     private var ticket: UUID?
     private var active: (stream: SCStream, output: CaptureOutput)?
 
-    func start(displayID: CGDirectDisplayID, onFrame: @escaping @Sendable (Data) -> Void,
+    func start(displayID: CGDirectDisplayID, bluetooth: Bool = false, onFrame: @escaping @Sendable (Data) -> Void,
                onFailure: @escaping @Sendable (String) -> Void,
                onPhase: (@Sendable (LiveCapturePhase) -> Void)? = nil) async throws {
         guard ticket == nil, active == nil else { throw CaptureFailure("A display preview is already starting or running.") }
@@ -106,20 +106,21 @@ final class LiveDisplayCapture {
                   filter.pointPixelScale > 0, scope.bounds.width > 0, scope.bounds.height > 0 else {
                 throw CaptureFailure("The capture filter does not match the selected display geometry.")
             }
-            let scale = min(CGFloat(filter.pointPixelScale), 1440 / max(scope.bounds.width, scope.bounds.height))
+            let longestEdge: CGFloat = bluetooth ? 512 : 1440
+            let scale = min(CGFloat(filter.pointPixelScale), longestEdge / max(scope.bounds.width, scope.bounds.height))
             let width = max(2, Int((scope.bounds.width * scale / 2).rounded()) * 2)
             let height = max(2, Int((scope.bounds.height * scale / 2).rounded()) * 2)
             let configuration = SCStreamConfiguration()
             configuration.width = width
             configuration.height = height
-            configuration.minimumFrameInterval = CMTime(value: 1, timescale: CaptureEncoder.framesPerSecond)
+            configuration.minimumFrameInterval = CMTime(value: 1, timescale: bluetooth ? 2 : 24)
             configuration.queueDepth = 3
             configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             configuration.colorSpaceName = CGColorSpace.itur_709
             configuration.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
             configuration.showsCursor = true
             configuration.capturesAudio = false
-            let output = CaptureOutput(scope: scope, width: width, height: height,
+            let output = CaptureOutput(scope: scope, width: width, height: height, bluetooth: bluetooth,
                                        onFrame: onFrame, onPhase: onPhase) { [weak self] reason in
                 Task { @MainActor in
                     guard let self, self.ticket == request else { return }
@@ -213,6 +214,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @
     private let scope: CaptureScope
     private let width: Int
     private let height: Int
+    private let bluetooth: Bool
     private let onFrame: @Sendable (Data) -> Void
     private let onPhase: (@Sendable (LiveCapturePhase) -> Void)?
     private let onFailure: @Sendable (String) -> Void
@@ -223,12 +225,13 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var watchdog: DispatchSourceTimer?
     private var phase: LiveCapturePhase?
 
-    init(scope: CaptureScope, width: Int, height: Int, onFrame: @escaping @Sendable (Data) -> Void,
+    init(scope: CaptureScope, width: Int, height: Int, bluetooth: Bool, onFrame: @escaping @Sendable (Data) -> Void,
          onPhase: (@Sendable (LiveCapturePhase) -> Void)?,
          onFailure: @escaping @Sendable (String) -> Void) {
         self.scope = scope
         self.width = width
         self.height = height
+        self.bluetooth = bluetooth
         self.onFrame = onFrame
         self.onPhase = onPhase
         self.onFailure = onFailure
@@ -303,7 +306,7 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @
         codecQueue.async {
             guard self.enabled.withLock({ $0 }) else { return }
             do {
-                let encoder = try self.encoder ?? CaptureEncoder(width: self.width, height: self.height)
+                let encoder = try self.encoder ?? CaptureEncoder(width: self.width, height: self.height, bluetooth: self.bluetooth)
                 self.encoder = encoder
                 let bytes = try encoder.encode(frame)
                 self.queue.async {

@@ -11,6 +11,7 @@ private struct HostReport: Codable {
     let message: String
     let connection: String
     let capturePhase: String
+    let bluetoothControl: LiveBluetoothTraffic?
 }
 
 private struct TabletInvitation: Encodable {
@@ -19,13 +20,14 @@ private struct TabletInvitation: Encodable {
 }
 
 private enum HostConnectionRoute: Int, CaseIterable {
-    case local, nearby, cable
+    case local, nearby, cable, bluetooth
 
     var title: String {
         switch self {
         case .local: "Local Wi-Fi"
         case .nearby: "Nearby Wi-Fi"
         case .cable: "USB-C Cable"
+        case .bluetooth: "Bluetooth"
         }
     }
 }
@@ -168,6 +170,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 route.selectItem(at: 1)
             } else if args[2] == "usb" {
                 route.selectItem(at: HostConnectionRoute.cable.rawValue)
+            } else if args[2] == "bluetooth" {
+                route.selectItem(at: HostConnectionRoute.bluetooth.rawValue)
+                pairing.useBluetooth(true)
             } else if let address = IPv4Address(args[2]), ProbeInvitation.isPrivateLAN(address) {
                 wifiAddress = address
             } else {
@@ -340,8 +345,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func macSelectedRoute() {
-        guard let id = current, let choice = HostConnectionRoute(rawValue: route.indexOfSelectedItem),
-              routeCandidate == nil else { return }
+        guard let choice = HostConnectionRoute(rawValue: route.indexOfSelectedItem), routeCandidate == nil else { return }
+        pairing.useBluetooth(choice == .bluetooth)
+        guard let id = current else { return }
         if activeRoute == choice, state != "paused" { return }
         do { try openRoute(choice, address: nil, replacing: link != nil || state == "paused", id: id) }
         catch { routeFailed(String(describing: error)) }
@@ -381,6 +387,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             boundAddress = nil
         case .cable:
             server = try LiveListener(cableID: pairing.instance, identity: identity.identity, pin: identity.pin)
+            boundAddress = nil
+        case .bluetooth:
+            server = try LiveListener(bluetoothID: pairing.instance, identity: identity.identity, pin: identity.pin)
             boundAddress = nil
         }
         if replacing {
@@ -653,7 +662,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         captureStart = Task { [weak self] in
             guard let self, current == id, peerGeneration == generation, documents.epoch == epoch, !Task.isCancelled else { return }
             do {
-                try await source.start(displayID: doc.grant.id, onFrame: { writer.yield($0) }, onFailure: { reason in
+                try await source.start(displayID: doc.grant.id, bluetooth: activeRoute == .bluetooth,
+                    onFrame: { writer.yield($0) }, onFailure: { reason in
                     Task { @MainActor in fail(reason) }
                 }, onPhase: phaseChanged)
             } catch { fail(String(describing: error)) }
@@ -762,7 +772,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         lastWrite = Date()
         let status = HostReport(runID: id.uuidString, state: state, framesOffered: frames, inkUpdates: updates,
                                 strokeCount: strokes, resumeCount: resumeCount, message: text.stringValue,
-                                connection: connectionPhase, capturePhase: capturePhase)
+                                connection: connectionPhase, capturePhase: capturePhase,
+                                bluetoothControl: activeRoute == .bluetooth ? LiveMacBluetoothTransport.shared.traffic : nil)
         if let data = try? JSONEncoder().encode(status) {
             try? data.write(to: directory.appendingPathComponent("status.json"), options: .atomic)
         }
