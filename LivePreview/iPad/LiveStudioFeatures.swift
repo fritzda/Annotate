@@ -2,5 +2,5 @@ import Foundation
 
 @MainActor
 enum LiveStudioFeatures {
-    static let types: [any LiveStudioFeature.Type] = [StudioInkPalettes.self, StudioShapes.self, StudioArrows.self, StudioAnnotationVisibility.self, StudioClearDrawings.self, StudioMarkupStyles.self, StudioHover.self, StudioAppearance.self, StudioCanvasSource.self, StudioCanvasColor.self, StudioToolbarPalette.self]
+    static let types: [any LiveStudioFeature.Type] = [StudioInkPalettes.self, StudioShapes.self, StudioArrows.self, StudioAnnotationVisibility.self, StudioClearDrawings.self, StudioMarkupStyles.self, StudioHover.self, StudioAppearance.self, StudioCanvasSource.self, StudioCanvasColor.self, StudioToolbarPalette.self, StudioGuides.self]
 }
