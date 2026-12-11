@@ -162,20 +162,28 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
     }
 
     private func send(_ strokes: [LiveInkStroke], vectors: [LiveInkStroke], isPreview: Bool) {
-        guard vectors.count <= LiveInk.maximumStrokes, strokes.count + vectors.count <= LiveInk.maximumStrokes else { return }
+        guard LiveInk(strokes: strokes + vectors) != lastSent || isPreview != lastWasPreview,
+              let snapshot = Self.fittedSnapshot(strokes, vectors: vectors, isPreview: isPreview) else { return }
+        let ink = LiveInk(strokes: snapshot.strokes + vectors)
+        guard ink != lastSent || isPreview != lastWasPreview else { return }
+        if !isPreview { committed = snapshot.strokes }
+        lastSent = ink
+        lastWasPreview = isPreview
+        onSnapshot?(snapshot.bytes, isPreview)
+    }
+
+    /// A restore must fit the same committed update as a pen edit before replacing the user's board.
+    static func fittedSnapshot(_ strokes: [LiveInkStroke], vectors: [LiveInkStroke], isPreview: Bool)
+        -> (strokes: [LiveInkStroke], bytes: Data)? {
+        guard vectors.count <= LiveInk.maximumStrokes, strokes.count <= LiveInk.maximumStrokes - vectors.count else { return nil }
         var sampled = strokes
         while true {
             let ink = LiveInk(strokes: sampled + vectors)
-            guard ink != lastSent || isPreview != lastWasPreview else { return }
             if let bytes = try? LiveDisplayInkUpdate.encode(ink, isPreview: isPreview) {
-                if !isPreview { committed = sampled }
-                lastSent = ink
-                lastWasPreview = isPreview
-                onSnapshot?(bytes, isPreview)
-                return
+                return (sampled, bytes)
             }
             // Preserve every object and both endpoints when detail must fit alongside stored vectors.
-            guard sampled.contains(where: { $0.points.count > 2 }) else { return }
+            guard sampled.contains(where: { $0.points.count > 2 }) else { return nil }
             sampled = sampled.map { stroke in
                 guard stroke.points.count > 2, let end = stroke.points.last else { return stroke }
                 var points = stride(from: 0, to: stroke.points.count - 1, by: 2).map { stroke.points[$0] }
