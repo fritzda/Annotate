@@ -144,6 +144,7 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
         guard radio === peripheral, request.characteristic.uuid == LiveBluetoothAdvertisement.characteristic,
               let data = beacon?.data else { peripheral.respond(to: request, withResult: .attributeNotFound); return }
         guard request.offset <= data.count else { peripheral.respond(to: request, withResult: .invalidOffset); return }
+        if request.offset == 0 { report("iPad read the Mac’s Bluetooth channel information.") }
         request.value = Data(data.dropFirst(request.offset))
         peripheral.respond(to: request, withResult: .success)
     }
