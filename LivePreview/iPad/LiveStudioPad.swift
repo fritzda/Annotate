@@ -9,6 +9,7 @@ final class LiveStudioPad {
     let input: LiveCanvasInput
     let overlay = StudioInkView()
     let touchView = StudioTouchView()
+    private let paperTint = UIView()
     let toolbar = UIStackView()
     private let scroll = UIScrollView()
     private let menuButton = UIButton(type: .system)
@@ -24,6 +25,9 @@ final class LiveStudioPad {
     var style: ((LiveStudioTool) -> (width: CGFloat, opacity: CGFloat))?
     var shapes: [LiveStudioTool: LiveInkShape] = [:]
     var visible = true { didSet { applyVisibility() } }
+    var showsDesktop = true { didSet { applyBackdrop() } }
+    var canvasColor = UIColor.white { didSet { applyBackdrop() } }
+    var canvasOpacity: CGFloat = 1 { didSet { applyBackdrop() } }
     var canvas: PKCanvasView { surface.canvas }
     var ready: Bool { controller.activeDisplayEpoch != nil && canvas.isUserInteractionEnabled }
     var currentStyle: (width: CGFloat, opacity: CGFloat) {
@@ -35,6 +39,11 @@ final class LiveStudioPad {
         self.surface = surface
         self.input = input
         let board = surface.canvas.superview!
+        paperTint.isUserInteractionEnabled = false
+        paperTint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        paperTint.frame = surface.backdrop.bounds
+        surface.backdrop.addSubview(paperTint)
+        applyBackdrop()
         for layer in [overlay as UIView, touchView] {
             board.addSubview(layer)
             layer.frame = board.bounds
@@ -133,6 +142,12 @@ final class LiveStudioPad {
         overlay.isHidden = !visible
         touchView.isUserInteractionEnabled = ready && ((!tool.isPencilKit && visible) || tool == .cursor)
         canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit
+    }
+
+    private func applyBackdrop() {
+        // Keep an opaque paper under the tint so a blank canvas never reveals desktop pixels.
+        surface.backdrop.backgroundColor = showsDesktop ? .clear : .systemBackground
+        paperTint.backgroundColor = showsDesktop ? .clear : canvasColor.withAlphaComponent(max(0, min(1, canvasOpacity)))
     }
 
     private func displayVectors() {

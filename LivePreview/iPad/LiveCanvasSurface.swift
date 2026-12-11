@@ -98,6 +98,9 @@ final class LiveVideoView: UIView {
 @MainActor
 final class LiveCanvasSurface: UIView {
     let canvas = PKCanvasView()
+    /// Static backdrop and display guides sit between the Metal frame and all annotations.
+    let backdrop = UIView()
+    let guides = UIView()
     var toolbarInset: CGFloat = 0 { didSet { if oldValue != toolbarInset { setNeedsLayout() } } }
     private let board = UIView()
     private(set) var video: LiveVideoView?
@@ -108,6 +111,12 @@ final class LiveCanvasSurface: UIView {
         board.clipsToBounds = true
         board.isHidden = true
         addSubview(board)
+        for view in [backdrop, guides] {
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            board.addSubview(view)
+        }
         board.addSubview(canvas)
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.backgroundColor = .clear
@@ -124,7 +133,7 @@ final class LiveCanvasSurface: UIView {
     func install(_ video: LiveVideoView) {
         pauseVideo()
         self.video = video
-        board.insertSubview(video, belowSubview: canvas)
+        board.insertSubview(video, at: 0)
     }
 
     func pauseVideo() {
