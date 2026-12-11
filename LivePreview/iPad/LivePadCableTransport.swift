@@ -17,6 +17,7 @@ final class LivePadCableTransport {
     static let shared = LivePadCableTransport()
     var onCandidate: ((Candidate) -> Void)?
     private var selected: UUID?
+    private var releaseAfterPairing: UUID?
     private var listeners = [NWListener]()
     private var ready = Set<UInt16>()
     private var offers = [LiveCableLane: (id: UUID, socket: NWConnection)]()
@@ -46,6 +47,7 @@ final class LivePadCableTransport {
     }
 
     func selectCandidate(_ id: UUID) {
+        releaseAfterPairing = nil
         guard selected != id else { return }
         for task in bridges.values { task.cancel() }
         bridges.removeAll()
@@ -65,6 +67,13 @@ final class LivePadCableTransport {
             self?.complete(.failure(ProbeFailure("The invited Mac did not connect over USB. Check the data cable and open Annotate on the Mac.")))
         }
         checkReady()
+    }
+
+    /// A completed setup probe must release its choice so a different Mac or a restarted Mac can appear.
+    func releasePairingCandidate(_ id: UUID) {
+        guard currentLease == nil, selected == id else { return }
+        if bridges[.pairing] == nil { selected = nil }
+        else { releaseAfterPairing = id }
     }
 
     private func listen(port: NWEndpoint.Port, lane: LiveCableLane?) throws {
@@ -130,7 +139,13 @@ final class LivePadCableTransport {
         bridges[lane] = Task { [weak self] in
             defer {
                 offer.socket.cancel(); client.cancel()
-                if self?.generation == run, self?.selected == selected { self?.bridges[lane] = nil }
+                if let self, generation == run, self.selected == selected {
+                    bridges[lane] = nil
+                    if lane == .pairing, currentLease == nil, releaseAfterPairing == selected {
+                        self.selected = nil
+                        releaseAfterPairing = nil
+                    }
+                }
             }
             do {
                 try await LiveCableIO.send(Data([1]), to: offer.socket)
@@ -165,6 +180,7 @@ final class LivePadCableTransport {
     private func stop(reason: Error) {
         generation = UUID()
         selected = nil
+        releaseAfterPairing = nil
         currentLease = nil
         for listener in listeners { listener.cancel() }
         for stream in reading.values { stream.cancel() }

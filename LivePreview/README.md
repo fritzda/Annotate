@@ -2,11 +2,23 @@
 
 The Mac shares one selected display with a paired iPad over local Wi-Fi. Draw directly on the iPad with Apple Pencil. The iPad renders ink locally and sends the drawing to a click-through overlay on that Mac display. ScreenCaptureKit excludes the host and its overlay so the video under the Pencil stays clean. Use **Stop Sharing** on the Mac to end the session.
 
+## Pair and reconnect
+
+Open Annotate Live on both devices. On the Mac, click **Pair an iPad**, or on the iPad tap **Connect** and choose the Mac. Enter the Mac’s six digits on the iPad. When the iPad displays the matching number, click **Approve iPad** on the Mac. Allow Local Network access for Wi-Fi discovery. The cable-capable Mac build can also pair through a USB data cable.
+
+On the Mac, choose the display and connection, then click **Share with iPad**. A remembered iPad connects automatically while Annotate is open, including after the iPad app restarts or spends more than a minute in the background. Tapping the paired Mac under **Connect** on the iPad can also ask its owner to share. Locking the Mac, quitting the host, closing its sharing window, revoking capture access, or clicking **Stop Sharing** ends display authorization. After restarting the host, choose a display and click **Share with iPad** again.
+
+**Stop** on the iPad suppresses automatic return to that share. A new Mac share or an explicit **Connect** can start another connection. **Forget iPad** on the Mac immediately revokes trust and stops sharing. On the iPad, open **Connect**, choose **Forget**, and confirm. Each device remembers one peer. To enroll again after forgetting, remove the old pairing on the other device as well.
+
+The setup service advertises a name, a pairing-request flag, and a per-launch discovery tag. During enrollment, both devices commit to fresh X25519 public keys, independent random nonces and device names before revealing them. The matching number is derived from this exchange. Each side allows three enrollment attempts per minute. After local approval, the Mac generates a random 256-bit peer key and both devices save it to Keychain. The iPad uses the unlocked, device-only protection class. The standalone Mac host stores ciphertext wrapped with an unlocked, device-bound Secure Enclave key in its login Keychain. This requires a Mac with an available Secure Enclave. [Apple’s Keychain implementations](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+
+On each return, fresh nonces bind the authenticated, encrypted request and response. Only the current local sharing session can issue a new certificate-pinned TLS invitation. The six digits and private invitations never enter the discovery record. A staged Keychain entry lets the iPad recover if its final enrollment acknowledgement was interrupted.
+
 ## Switch displays and connections
 
 The Mac display picker stays available during a share. Choosing a different monitor switches the preview and restores that monitor’s drawing. The iPad initially sees only the selected monitor. On the Mac, turn on **Allow iPad to switch among these displays** to approve the currently connected monitors. New monitors need another Mac selection or approval. Disconnecting the selected monitor covers the iPad preview until an approved display is selected. If an attached monitor changes resolution or rotation, selecting it again on the Mac restores its drawing in the new geometry.
 
-The Mac connection picker can move an active share between **Local Wi-Fi** and **Nearby Wi-Fi**. The direct cable build also offers **USB-C Cable**. The iPad receives the new invitation over its existing authenticated connection and authenticates again before video resumes. If the old connection has already gone away and its address changes, choose a route on the Mac and deliver its new invitation.
+The Mac connection picker can move an active share between **Local Wi-Fi** and **Nearby Wi-Fi**. The direct cable build also offers **USB-C Cable**. The iPad receives the new invitation over its existing authenticated connection and authenticates again before video resumes. A remembered iPad can request the current route after the old connection has gone away.
 
 ## Signed-device result
 
@@ -17,8 +29,8 @@ A second signed run tested switching iPad apps with one Pencil stroke on the can
 ## Start a device test
 
 1. Build the Mac host with `sh LivePreview/build-mac.sh <scratch-directory>`. Use `LIVE_SIGN_IDENTITY` to select your Apple Development signer. Install the signed host in a stable location and grant it Screen Recording access.
-2. Build **LivePencil** from `LivePreview/LivePencil.xcodeproj` with your development team and an available bundle identifier. Install it on the paired iPad. Connect both devices to the same local Wi-Fi and attach the iPad by USB for the invitation.
-3. Open the host, choose the display and **Local Wi-Fi**, then click **Share with iPad**. Run the command below with the signed iPad build. Use `--host /path/to/ScreenProbe.app` if the Mac build is installed elsewhere. Unlock the iPad and allow Local Network access if the system asks.
+2. Build **LivePencil** from `LivePreview/LivePencil.xcodeproj` with your development team and an available bundle identifier. Install it on the iPad, open both apps and pair using the controls above.
+3. For a development run using the original single-use invitation, attach the iPad by USB, choose the display on the Mac and click **Share with iPad**. Run the command below with the signed iPad build. Use `--host /path/to/ScreenProbe.app` if the Mac build is installed elsewhere.
 
 ```sh
 python3 LivePreview/connect-ipad.py "/path/to/LivePencil.app"
@@ -26,7 +38,7 @@ python3 LivePreview/connect-ipad.py "/path/to/LivePencil.app"
 
 The cable delivers a single-use private invitation to the signed iPad app. Before sending frames, the peers verify the Mac certificate pin and prove possession of the invitation secret on that TLS 1.3 connection. Media, ink and the credential for returning to an active session stay in memory. The endpoints write aggregate activity counters for verifying a device run.
 
-When you switch iPad apps, the Mac pauses its video and keeps the drawing visible. Return to **Annotate Live** within 60 seconds to continue on the same display. The iPad hides the preview in the app switcher and shows a fresh frame after reconnecting. Choosing **Stop Sharing** or letting the 60-second window expire ends the session. Start another from the Mac and deliver its fresh invitation over USB. [UIKit background behavior](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background)
+When you switch iPad apps, the Mac pauses video and keeps the drawing visible. The iPad hides the preview in the app switcher and shows a fresh frame after reconnecting. The in-memory resume ticket expires after 60 seconds. A remembered iPad can authenticate again while the Mac’s local display grant is active. A device using only a development invitation needs a new share after that deadline. [UIKit background behavior](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background)
 
 **Nearby Wi-Fi** advertises a new Bonjour service for each session. The cable invitation identifies the service to resolve, and Network.framework can select a nearby peer-to-peer link. Local tests verified service registration, resolution and authenticated delivery. The signed-device result above used the direct LAN route. [Apple’s networking technote](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api)
 
@@ -45,6 +57,18 @@ The wire format for this signed test carries H.264 frames to the iPad and bounde
 ## Run the transport checks on a Mac
 
 From the repository root, compile and run the localhost fixture. It exercises Bonjour registration and resolution, certificate and invitation checks, two-way delivery, frame size limits, idle heartbeats, reconnection and revocation.
+
+The pairing fixture runs both production protocol roles, the USB setup relays, actual Keychain storage, a second process, and the pinned TLS display listener. The full-minute option exercises the normal resume deadline.
+
+```sh
+build_dir=$(mktemp -d)
+xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
+    LivePreview/Shared/LivePair*.swift LivePreview/Shared/LiveCableTransport.swift LivePreview/Shared/LiveLink.swift \
+    LivePreview/Mac/LiveMacCableTransport.swift LivePreview/Mac/LiveListener.swift LivePreview/iPad/LivePadCableTransport.swift \
+    Experiments/M0/TLS/Device/Challenge.swift Experiments/M0/TLS/Device/FixtureTLS.swift Experiments/M0/TLS/FixtureIdentity.swift \
+    LivePreview/Tests/PairingChecks.swift -o "$build_dir/PairingChecks"
+"$build_dir/PairingChecks" Experiments/M0/TLS/fixture.cnf --full-minute
+```
 
 ```sh
 build_dir=$(mktemp -d)

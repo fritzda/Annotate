@@ -11,6 +11,17 @@ final class LiveCanvasController: UIViewController {
     private let displayButton = UIButton(type: .system)
     private let optionsButton = UIButton(type: .system)
     private let connectionButton = UIButton(type: .system)
+    private lazy var pairing = LivePadPairing(presenter: self, idle: { [weak self] in
+        guard let self else { return false }
+        return authorization == nil && !inBackground && !obscured && view.window?.windowScene?.activationState == .foregroundActive
+    }, status: { [weak self] message in self?.statusLabel.text = message }, revoked: { [weak self] in
+        self?.finish(state: "stopped", message: "Mac forgotten", reason: "forgotten")
+    }, receive: { [weak self] run, invitation in
+        guard let self, authorization == nil else { return }
+        report = LivePadStatus(runID: run.uuidString)
+        authorization = LivePadResume(invitation)
+        connect(invitation, resuming: false)
+    })
     private let picker: PKToolPicker = {
         if #available(iOS 18, *) {
             return PKToolPicker(toolItems: [
@@ -170,6 +181,7 @@ final class LiveCanvasController: UIViewController {
     @objc private func sceneClosed(_ note: Notification) { if owns(note) { endForClosedScene() } }
 
     private func endForClosedScene() {
+        pairing.background()
         if authorization != nil { finish(state: "stopped", message: "Stopped", reason: "viewClosed") }
     }
 
@@ -186,6 +198,7 @@ final class LiveCanvasController: UIViewController {
         obscure()
         guard !inBackground else { return }
         inBackground = true
+        pairing.background()
         guard authorization != nil, let report else { return }
         guard UIApplication.shared.isProtectedDataAvailable else { locked(); return }
         if sessionID != nil || closingPause != nil { allowPauseFlush() }
@@ -213,6 +226,7 @@ final class LiveCanvasController: UIViewController {
         obscured = false
         surface.isHidden = false
         guard UIApplication.shared.isProtectedDataAvailable else { locked(); return }
+        pairing.foreground()
         if authorization?.hasExpired() == true { expired(); return }
         if authorization == nil { connectIfInvited(); return }
         if let id = sessionID, !awaitingPauseTicket {
@@ -222,6 +236,7 @@ final class LiveCanvasController: UIViewController {
 
     @objc private func locked() {
         obscure()
+        pairing.background()
         if authorization != nil { finish(state: "stopped", message: "iPad locked", reason: "locked") }
     }
 
@@ -261,12 +276,15 @@ final class LiveCanvasController: UIViewController {
     }
 
     private func expired() {
-        finish(state: "stopped", message: "Resume expired. Start sharing again on your Mac.", reason: "resumeExpired")
+        finish(state: "stopped", message: "Looking for your paired Mac…", reason: "resumeExpired")
     }
 
     @objc private func changeConnection() {
         if authorization == nil { connectIfInvited(manual: true) }
-        else { finish(state: "stopped", message: "Stopped", reason: "user") }
+        else {
+            pairing.stopped(run: report?.record.runID)
+            finish(state: "stopped", message: "Stopped", reason: "user")
+        }
     }
 
     private func connectIfInvited(manual: Bool = false) {
@@ -274,7 +292,7 @@ final class LiveCanvasController: UIViewController {
               UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .background else { return }
         do {
             guard let envelope = try LivePadInvitation.take() else {
-                if manual { statusLabel.text = "Waiting for a new Mac invitation" }
+                if manual { pairing.choose() }
                 return
             }
             report = LivePadStatus(runID: envelope.runID)

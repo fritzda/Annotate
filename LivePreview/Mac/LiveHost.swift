@@ -43,13 +43,14 @@ private enum LiveMacApp {
 
 @MainActor
 final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 213),
+    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 286),
                                   styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
     private let displays = NSPopUpButton(frame: .zero, pullsDown: false)
     private let route = NSPopUpButton(frame: .zero, pullsDown: false)
     private let allowSwitching = NSButton(checkboxWithTitle: "Allow iPad to switch among these displays", target: nil, action: nil)
     private let text = NSTextField(wrappingLabelWithString: "Choose the Mac display to share with your iPad.")
     private let action = NSButton(title: "Share with iPad", target: nil, action: nil)
+    private let pairing = LiveMacPairing()
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var screens = [HostDisplayGrant]()
     private var current: UUID?
@@ -113,7 +114,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         route.setAccessibilityLabel("Connection")
         let controls = NSStackView(views: [displays, route, action])
         controls.spacing = 12
-        let stack = NSStackView(views: [controls, allowSwitching, text])
+        let stack = NSStackView(views: [controls, allowSwitching, text, pairing.controls])
         stack.alignment = .leading
         stack.orientation = .vertical
         stack.spacing = 16
@@ -134,6 +135,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         app.submenu = menu.copy() as? NSMenu
         NSApp.mainMenu = main
         listDisplays()
+        pairing.onReveal = { [weak self] in self?.reveal() }
+        pairing.onForget = { [weak self] in self?.finish("iPad forgotten. Sharing stopped.") }
+        pairing.onRequest = { [weak self] request in self?.rememberedOffer(request) ?? .waiting }
+        pairing.start()
         reveal()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
@@ -142,6 +147,12 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(systemStopping),
             name: .init("com.apple.screenIsLocked"), object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(pairingAvailable),
+            name: .init("com.apple.screenIsUnlocked"), object: nil)
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
+            center.addObserver(self, selector: #selector(pairingAvailable), name: name, object: nil)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(displayChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
@@ -169,8 +180,12 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func reveal() { window.makeKeyAndOrderFront(nil); NSApp.activate() }
     @objc private func stopButton() { finish("Sharing stopped on the Mac.") }
-    @objc private func systemStopping(_ notification: Notification) { finish("Sharing stopped while the Mac was inactive.") }
-    func applicationWillTerminate(_ notification: Notification) { finish("Annotate Live quit.") }
+    @objc private func systemStopping(_ notification: Notification) {
+        pairing.stop()
+        finish("Sharing stopped while the Mac was inactive.")
+    }
+    @objc private func pairingAvailable(_ notification: Notification) { pairing.start() }
+    func applicationWillTerminate(_ notification: Notification) { pairing.stop(); finish("Annotate Live quit.") }
     func windowWillClose(_ notification: Notification) { finish("Sharing stopped on the Mac.") }
 
     private func listDisplays() {
@@ -340,7 +355,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 guard let self, self.current == id, self.activeRoute == .local, self.routeCandidate == nil,
                       let previous = self.listeningAddress, let now = try? HostInterface.localWiFi().address,
                       previous != now else { return }
-                if self.state == "paused" {
+                if self.state == "paused", self.pairing.peer == nil {
                     self.text.stringValue = "The Wi-Fi address changed. Choose a connection to issue a fresh invitation."
                     return
                 }
@@ -364,7 +379,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             server = try LiveListener(peerToPeerIdentity: identity.identity, pin: identity.pin)
             boundAddress = nil
         case .cable:
-            server = try LiveListener(cableID: UUID(), identity: identity.identity, pin: identity.pin)
+            server = try LiveListener(cableID: pairing.instance, identity: identity.identity, pin: identity.pin)
             boundAddress = nil
         }
         if replacing {
@@ -384,6 +399,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try? FileManager.default.removeItem(at: invitationURL)
             activeRoute = choice
             listeningAddress = boundAddress
+        }
+        server.allowsRememberedReturn = { [weak self, weak server] in
+            guard let self, let server, current == id, listener === server || routeCandidate === server else { return false }
+            return pairing.peer != nil && activeScreen != nil
         }
         server.onDiagnostic = { [weak self, weak server] event in
             guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
@@ -444,8 +463,31 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }, onError: { [weak self, weak server] reason in
             guard let self, let server, current == id else { return }
             if routeCandidate === server { routeFailed(reason) }
-            else if listener === server, routeCandidate == nil { finish(reason, failed: true) }
+            else if listener === server, routeCandidate == nil {
+                if choice == .local, pairing.peer != nil, link == nil, activeScreen != nil {
+                    setState("paused", "Waiting for local Wi-Fi to reconnect.")
+                } else { finish(reason, failed: true) }
+            }
         })
+    }
+
+    private func rememberedOffer(_ request: LivePairRequest) -> LivePairOffer {
+        guard let id = current else {
+            if request.askToShare {
+                text.stringValue = "Your paired iPad requested a display. Choose one and click Share with iPad."
+                reveal()
+            }
+            return .waiting
+        }
+        guard request.stoppedRun != id, activeScreen != nil, link == nil else { return .waiting }
+        if let offer = (routeCandidate ?? listener)?.invitationForRememberedPeer() {
+            return LivePairOffer(runID: id, invitation: offer.text)
+        }
+        if state == "paused", routeCandidate == nil, activeRoute == .local, listener?.hasStopped == true {
+            do { try openRoute(.local, address: nil, replacing: false, id: id) }
+            catch { connectionPhase = "Waiting for local Wi-Fi" }
+        }
+        return .waiting
     }
 
     private func cancelRouteCandidate() {
@@ -640,7 +682,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, current == id, state == "paused" else { return }
-                guard ContinuousClock.now < deadline else {
+                guard ContinuousClock.now < deadline || pairing.peer != nil else {
                     finish("The iPad did not reconnect within 60 seconds.")
                     return
                 }
