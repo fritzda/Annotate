@@ -347,36 +347,3 @@ final class LivePadPairing {
         pending?.resume(returning: digits)
     }
 }
-
-@MainActor
-private final class LivePairPicker: UITableViewController {
-    var rows: () -> [(String, () -> Void)] = { [] }
-    private var items = [(String, () -> Void)]()
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = "Connect to a Mac"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
-            self?.dismiss(animated: true)
-        })
-        reload()
-    }
-    func reload() {
-        guard isViewLoaded else { return }
-        items = rows()
-        tableView.reloadData()
-    }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        "Open Annotate on your Mac. Join the same Wi-Fi network, use Nearby Wi-Fi, or connect a USB data cable to a cable-capable host."
-    }
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.text = items[indexPath.row].0
-        return cell
-    }
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard items.indices.contains(indexPath.row) else { return }
-        items[indexPath.row].1()
-    }
-}
