@@ -20,6 +20,18 @@ final class StudioMarkupStyles: LiveStudioFeature {
             let state = self?.values(tool) ?? Values.initial(tool)
             return (CGFloat(state.width), CGFloat(state.opacity))
         }
+        studio.onPickerInkStyle = { [weak self] tool, width, opacity in
+            guard let self else { return }
+            var updated = values(tool)
+            let width = min(48, max(1, Double(width)))
+            let opacity = min(1, max(0.01, Double(opacity)))
+            guard abs(updated.width - width) > 0.001 || abs(updated.opacity - opacity) > 0.001 else { return }
+            updated.width = width
+            updated.opacity = opacity
+            var all = preference.value
+            all[tool.rawValue] = updated
+            preference.value = all
+        }
     }
     func values(_ tool: LiveStudioTool) -> Values {
         var stored = preference.value[tool.rawValue] ?? Values.initial(tool)
