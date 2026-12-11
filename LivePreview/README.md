@@ -118,7 +118,7 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
 "$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf --expiry
 ```
 
-The cable fixture uses both production relays and a loopback substitute for the physical USB hop. On the M4 it verified the pinned TLS 1.3 exporter and delivered 1,100,013 synthetic picture bytes and 401,007 returning ink bytes. A separate read-only query to the real Mac service reported one attached USB device. Signed application transport and rendered video on the physical iPad require an integrated device run.
+The cable fixture uses both production relays and a loopback substitute for the physical USB hop. On the M4 it verified the pinned TLS 1.3 exporter and delivered 1,100,013 synthetic picture bytes and 401,007 returning ink bytes. A separate read-only query to the real Mac service reported one attached USB device. The signed result below records the separate physical iPad run.
 
 ```sh
 xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
@@ -142,6 +142,18 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
     Experiments/M0/TLS/FixtureIdentity.swift Experiments/M0/TLS/Device/Challenge.swift \
     Experiments/M0/TLS/Device/FixtureTLS.swift -o "$build_dir/BluetoothTransportChecks"
 "$build_dir/BluetoothTransportChecks" Experiments/M0/TLS/fixture.cnf
+```
+
+The direct-pairing fixture feeds the Mac the Bonjour denial observed on the signed device. It uses a loopback substitute for the physical cable, a temporary Keychain account, and the real enrollment UI and protocol.
+
+```sh
+xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
+    LivePreview/Shared/LivePair*.swift LivePreview/Shared/LiveBluetoothTransport.swift \
+    LivePreview/Shared/LiveCableTransport.swift LivePreview/Mac/LiveMacBluetoothTransport.swift \
+    LivePreview/Mac/LiveMacPairing.swift Experiments/M0/TLS/Device/Challenge.swift \
+    Experiments/M0/TLS/Device/FixtureTLS.swift LivePreview/Tests/DirectPairingChecks.swift \
+    -o "$build_dir/DirectPairingChecks"
+"$build_dir/DirectPairingChecks"
 ```
 
 ## Signed USB result
