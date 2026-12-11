@@ -116,6 +116,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let stack = NSStackView(views: [controls, allowSwitching, text])
         stack.alignment = .leading
         stack.orientation = .vertical
+        if let cursorControl = studio?.cursorControl { stack.insertArrangedSubview(cursorControl, at: 2) }
         stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         window.contentView = stack

@@ -20,6 +20,9 @@ final class LiveStudioMac {
     private(set) weak var link: LiveLink?
     private var features: [any LiveStudioMacFeature] = []
     var menuItems: [NSMenuItem] { features.flatMap { $0.menuItems() } }
+    var cursorControl: NSButton? {
+        features.compactMap { $0 as? StudioMacTrackpad }.first?.displayButton
+    }
 
     init(host: HostWindow) {
         self.host = host
