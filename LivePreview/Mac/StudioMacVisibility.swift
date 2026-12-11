@@ -6,7 +6,7 @@ final class StudioMacVisibility: LiveStudioMacFeature {
     init(studio: LiveStudioMac) { self.studio = studio }
     func receive(_ command: LiveStudioCommand) -> Bool {
         guard command.kind == "studio.visible", let visible = command.flag else { return false }
-        studio.host.activeOverlay?.setVisible(visible)
+        studio.host.annotationsVisible = visible
         return true
     }
 }

@@ -56,6 +56,12 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastRun: UUID?
     private var documents = HostDisplaySession()
     private var overlays = [UUID: LiveMacInk]()
+    var annotationsVisible = true {
+        didSet {
+            guard oldValue != annotationsVisible else { return }
+            for overlay in overlays.values { overlay.setVisible(annotationsVisible) }
+        }
+    }
     private var identity: FixtureIdentity?
     private var activeRoute: HostConnectionRoute?
     private var routeCandidate: LiveListener?
@@ -569,7 +575,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         let handle = doc.descriptor.id
-        let overlay = overlays[handle] ?? LiveMacInk(screen: screen)
+        let overlay = overlays[handle] ?? LiveMacInk(screen: screen, visible: annotationsVisible)
         overlays[handle] = overlay
         overlay.show(doc.drawing)
         let source = LiveDisplayCapture()
@@ -695,6 +701,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         detachPeer()?.stop()
         for overlay in overlays.values { overlay.close() }
         overlays.removeAll()
+        annotationsVisible = true
         documents = HostDisplaySession()
         cancelRouteCandidate()
         pathMonitor?.cancel()
