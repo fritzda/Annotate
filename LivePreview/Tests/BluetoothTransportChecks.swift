@@ -31,6 +31,14 @@ enum BluetoothTransportChecks {
             print("FAIL discovering the channel list without an ATT value read"); exit(1)
         }
         print("PASS unordered GATT discovery and incomplete channel list rejection")
+        let repetitive = Data(repeating: 42, count: 90_000)
+        let packed = LiveLink.packInk(repetitive)
+        guard packed.count < repetitive.count / 10, LiveLink.unpackInk(packed) == repetitive,
+              LiveLink.unpackInk(Data([255, 255, 255, 255, 0])) == nil,
+              LiveLink.unpackInk(Data([0, 0, 0, 12, 0, 0])) == nil else {
+            print("FAIL bounded Bluetooth ink compression"); exit(1)
+        }
+        print("PASS compressed ink round trip and invalid length rejection")
         if let config = CommandLine.arguments.dropFirst().first { try await StreamCheck(config: config).run() }
     }
 }
@@ -110,6 +118,36 @@ private final class StreamCheck {
               macBridge.traffic.toRadio >= picture.count, padBridge.traffic.fromRadio >= picture.count,
               padBridge.traffic.toRadio >= ink.count, macBridge.traffic.fromRadio >= ink.count else { Self.fail("Missing TLS or byte proof") }
         print("PASS pinned TLS 1.3 and duplex stream backpressure, 163871 picture bytes and 82459 ink bytes")
+        guard let host = macLink, let pad = padLink else { Self.fail("Missing authenticated links") }
+        let before = host.radioReceiptCount
+        var pictures = [UInt8]()
+        var commits = [UInt8]()
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            var finished = false
+            func check() {
+                if !finished, pictures.last == 31, commits.last == 99 {
+                    finished = true
+                    done.resume()
+                }
+            }
+            pad.onMessage = { type, bytes in
+                guard type == 1, let first = bytes.first else { Self.fail("Wrong paced picture") }
+                pictures.append(first); check()
+            }
+            host.onMessage = { type, bytes in
+                guard type == 2, let first = bytes.first else { Self.fail("Wrong paced ink") }
+                commits.append(first); check()
+            }
+            for value in UInt8(0)...31 {
+                host.sendLatest(type: 1, data: Data(repeating: value, count: 4096))
+                pad.sendLatest(type: 2, data: Data(repeating: value, count: 6000))
+            }
+            pad.sendInkCommit(Data(repeating: 99, count: 9000))
+        }
+        guard pictures == [0, 31], commits == [0, 99], host.radioReceiptCount > before else {
+            Self.fail("An obsolete Bluetooth frame or ink preview was queued: \(pictures), \(commits)")
+        }
+        print("PASS slow radio kept the first and newest picture, and delivered the ink commit before stale previews")
     }
 
     static func fail(_ text: String) -> Never { print("FAIL \(text)"); exit(1) }

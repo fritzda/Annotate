@@ -106,14 +106,14 @@ final class LiveDisplayCapture {
                   filter.pointPixelScale > 0, scope.bounds.width > 0, scope.bounds.height > 0 else {
                 throw CaptureFailure("The capture filter does not match the selected display geometry.")
             }
-            let longestEdge: CGFloat = bluetooth ? 512 : 1440
+            let longestEdge: CGFloat = bluetooth ? 1024 : 1440
             let scale = min(CGFloat(filter.pointPixelScale), longestEdge / max(scope.bounds.width, scope.bounds.height))
             let width = max(2, Int((scope.bounds.width * scale / 2).rounded()) * 2)
             let height = max(2, Int((scope.bounds.height * scale / 2).rounded()) * 2)
             let configuration = SCStreamConfiguration()
             configuration.width = width
             configuration.height = height
-            configuration.minimumFrameInterval = CMTime(value: 1, timescale: bluetooth ? 2 : 24)
+            configuration.minimumFrameInterval = CMTime(value: 1, timescale: bluetooth ? 6 : 24)
             configuration.queueDepth = 3
             configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             configuration.colorSpaceName = CGColorSpace.itur_709

@@ -21,9 +21,12 @@ struct CaptureFrame: @unchecked Sendable {
 final class CaptureEncoder {
     private let frameRate: Int32
     private let session: VTCompressionSession
+    private let suppressRepeats: Bool
+    private var previousPixels: Data?
 
     init(width: Int, height: Int, bluetooth: Bool = false) throws {
-        frameRate = bluetooth ? 2 : 24
+        suppressRepeats = bluetooth
+        frameRate = bluetooth ? 6 : 24
         var created: VTCompressionSession?
         let specification: [CFString: Any] = [
             kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
@@ -41,7 +44,7 @@ final class CaptureEncoder {
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_MaxKeyFrameInterval: 1,
             kVTCompressionPropertyKey_ExpectedFrameRate: frameRate,
-            kVTCompressionPropertyKey_AverageBitRate: bluetooth ? 160_000 : 8_000_000,
+            kVTCompressionPropertyKey_AverageBitRate: bluetooth ? 480_000 : 8_000_000,
             kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
             kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
             kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2
@@ -54,6 +57,10 @@ final class CaptureEncoder {
     deinit { VTCompressionSessionInvalidate(session) }
 
     func encode(_ frame: CaptureFrame) throws -> Data? {
+        // ScreenCaptureKit may emit complete frames even while the shared pixels are unchanged.
+        // Compare the visible NV12 planes, excluding row padding, before spending radio time.
+        let pixels = suppressRepeats ? Self.visiblePixels(frame.image) : nil
+        if let pixels, pixels == previousPixels { return nil }
         let result = OSAllocatedUnfairLock(initialState: Optional<Result<Data?, CaptureFailure>>.none)
         let forceIDR = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         var flags: VTEncodeInfoFlags = []
@@ -80,7 +87,27 @@ final class CaptureEncoder {
         try Self.check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: frame.time),
                        "Finish desktop frame")
         guard let value = result.withLock({ $0 }) else { throw CaptureFailure("H.264 frame was not delivered.") }
-        return try value.get()
+        let bytes = try value.get()
+        if bytes != nil { previousPixels = pixels }
+        return bytes
+    }
+
+    private static func visiblePixels(_ image: CVPixelBuffer) -> Data? {
+        guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+              CVPixelBufferGetPlaneCount(image) == 2, CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        var result = Data(capacity: CVPixelBufferGetWidth(image) * CVPixelBufferGetHeight(image) * 3 / 2)
+        for plane in 0..<2 {
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(image, plane) else { return nil }
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            let width = CVPixelBufferGetWidthOfPlane(image, plane) * (plane == 0 ? 1 : 2)
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane)
+            guard stride >= width else { return nil }
+            let height = CVPixelBufferGetHeightOfPlane(image, plane)
+            if width == stride { result.append(bytes, count: stride * height) }
+            else { for row in 0..<height { result.append(bytes.advanced(by: row * stride), count: width) } }
+        }
+        return result
     }
 
     private static func check(_ status: OSStatus, _ action: String) throws {

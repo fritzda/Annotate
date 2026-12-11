@@ -69,6 +69,7 @@ final class LivePadStatus {
         var receivedFrames = 0
         var bluetoothControl: LiveBluetoothTraffic?
         var bluetoothStage: String?
+        var bluetoothInkPreviewRoundTripMs: Int?
         var decodedFrames = 0
         var renderedFrames = 0
         var changedFrames = 0

@@ -92,7 +92,9 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
         if publishing == nil, let lane = LiveBluetoothLane.allCases.first(where: { targets[$0] != nil && targets[$0]?.psm == nil }),
            let target = targets[lane] {
             publishing = (lane, target.lease)
-            radio.publishL2CAPChannel(withEncryption: true)
+            // iPadOS can discover this Mac without establishing a system Bluetooth bond.
+            // The setup lane authenticates at app level; the display lane always uses pinned TLS.
+            radio.publishL2CAPChannel(withEncryption: false)
         }
         // The channel list is constant for the lifetime of this GATT service. Let CoreBluetooth
         // answer the read even when the Mac app is in the background. A new list gets a new service.
@@ -143,7 +145,7 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
             if error == nil { peripheral.unpublishL2CAPChannel(psm) }; configure(); return
         }
         guard error == nil, psm != 0 else {
-            reportFailure("Encrypted Bluetooth L2CAP could not start: \(error?.localizedDescription ?? "no channel")")
+            reportFailure("Bluetooth L2CAP could not start: \(error?.localizedDescription ?? "no channel")")
             return
         }
         targets[lane]?.psm = psm
@@ -157,6 +159,9 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
         guard bridges.count < 4, let (lane, target) = targets.first(where: { $0.value.psm == channel.psm }) else {
             channel.inputStream.close(); channel.outputStream.close(); return
         }
+        if lane == .control, let tablet = channel.peer as? CBCentral {
+            peripheral.setDesiredConnectionLatency(.low, for: tablet)
+        }
         let id = UUID()
         let bridge = LiveBluetoothStreamBridge(channel: channel, network: LiveCableIO.localConnection(target.local)) { [weak self] traffic in
             guard let self else { return }
@@ -167,7 +172,7 @@ final class LiveMacBluetoothTransport: NSObject, @preconcurrency CBPeripheralMan
             }
         }
         bridges[id] = (lane, bridge)
-        target.status("Encrypted Bluetooth L2CAP channel opened.")
+        target.status("Bluetooth L2CAP channel opened.")
         bridge.start()
     }
 

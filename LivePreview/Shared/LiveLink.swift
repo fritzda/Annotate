@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Compression
 
 /// A single authenticated TLS stream carries both directions. Each record has a
 /// one-byte type, a four-byte big-endian payload length, and exactly that many bytes.
@@ -29,6 +30,15 @@ final class LiveLink {
     private var timer: DispatchSourceTimer?
     private var lastReceived = ContinuousClock.now
     var usesBluetooth = false
+    // Older peers ignore this optional JSON control and keep the original record format.
+    private static let radioCapability = Data(#"{"kind":"transport.bluetoothReceipts.v1"}"#.utf8)
+    private var peerSupportsReceipts = false
+    private var nextSnapshotID: UInt64 = 1
+    private var awaitingReceipt: UInt64?
+    private var snapshotSentAt = ContinuousClock.now
+    private var latestSnapshot: Data?
+    private(set) var radioReceiptCount = 0
+    var onRadioReceipt: ((Int) -> Void)?
 
     private init(authenticated connection: NWConnection, role: ChallengePeer.Role) {
         self.connection = connection
@@ -118,6 +128,7 @@ final class LiveLink {
         }
         self.timer = timer
         timer.resume()
+        if usesBluetooth { sendControl(Self.radioCapability) }
         receiveHeader()
     }
 
@@ -129,6 +140,8 @@ final class LiveLink {
         case 4: sender == .mac && (1...200).contains(count)
         case EndControl.pause.rawValue, EndControl.stop.rawValue: sender == .iPad && count == 0
         case 7: (1...1_048_576).contains(count)
+        case 8: (9...(sender == .mac ? 2 * 1024 * 1024 + 24 : 512 * 1024 + 44)).contains(count)
+        case 9: count == 8
         default: false
         }
     }
@@ -136,12 +149,28 @@ final class LiveLink {
     /// Replacements can coalesce until a reliable command establishes an ordering boundary.
     func sendLatest(type: UInt8, data: Data) {
         guard !closed, ending == nil, (1...3).contains(type), Self.valid(data.count, type: type, sender: role) else { return }
+        if peerSupportsReceipts && type == (role == .mac ? 1 : 2) {
+            latestSnapshot = data
+            sendNext()
+            return
+        }
         enqueue(type: type, data: data, ordered: false)
+    }
+
+    func discardWaitingSnapshot() {
+        latestSnapshot = nil
+        let snapshotType: UInt8 = role == .mac ? 1 : 2
+        pending.removeAll { !$0.ordered && $0.type == snapshotType }
     }
 
     /// Selection, document commands and click transitions must arrive once, in order.
     func sendControl(_ data: Data) {
         guard !closed, ending == nil, Self.valid(data.count, type: 7, sender: role) else { return }
+        if role == .iPad, peerSupportsReceipts, let preview = latestSnapshot {
+            // Keep the pre-command state on its original side of a selection or visibility change.
+            latestSnapshot = nil
+            enqueue(type: 8, data: radioSnapshot(preview, id: 0), ordered: true)
+        }
         enqueue(type: 7, data: data, ordered: true)
     }
 
@@ -153,7 +182,11 @@ final class LiveLink {
 
     func sendInkCommit(_ data: Data) {
         guard !closed, ending == nil, Self.valid(data.count, type: 2, sender: role) else { return }
-        enqueue(type: 2, data: data, ordered: true)
+        if peerSupportsReceipts {
+            latestSnapshot = nil
+            enqueue(type: 8, data: radioSnapshot(data, id: 0), ordered: true)
+        }
+        else { enqueue(type: 2, data: data, ordered: true) }
     }
 
     private func enqueue(type: UInt8, data: Data, ordered: Bool) {
@@ -206,12 +239,58 @@ final class LiveLink {
     }
 
     private func sendNext() {
+        guard !sending, !closed else { return }
         if !pending.isEmpty {
             let next = pending.removeFirst()
             send(type: next.type, data: next.data)
         } else if let ending {
             send(type: ending.rawValue, data: Data())
+        } else if awaitingReceipt == nil, let latestSnapshot {
+            self.latestSnapshot = nil
+            let id = nextSnapshotID
+            nextSnapshotID = id == .max ? 1 : id + 1
+            awaitingReceipt = id
+            snapshotSentAt = .now
+            send(type: 8, data: radioSnapshot(latestSnapshot, id: id))
         }
+    }
+
+    private func radioSnapshot(_ data: Data, id: UInt64) -> Data {
+        var number = id.bigEndian
+        var bytes = withUnsafeBytes(of: &number) { Data($0) }
+        bytes.append(role == .iPad ? Self.packInk(data) : data)
+        return bytes
+    }
+
+    // The authenticated stream already carries compressed video. Only compress the ink JSON.
+    // The receiver bounds the allocation and verifies the exact decoded length.
+    static func packInk(_ data: Data) -> Data {
+        var length = UInt32(data.count).bigEndian
+        var result = withUnsafeBytes(of: &length) { Data($0) }
+        var compressed = Data(count: data.count)
+        let count = compressed.withUnsafeMutableBytes { output in data.withUnsafeBytes { input in
+            compression_encode_buffer(output.bindMemory(to: UInt8.self).baseAddress!, output.count,
+                                      input.bindMemory(to: UInt8.self).baseAddress!, input.count, nil, COMPRESSION_LZ4)
+        }}
+        if count > 0 && count < data.count { result.append(compressed.prefix(count)) }
+        else { result.append(data) }
+        return result
+    }
+
+    static func unpackInk(_ bytes: Data) -> Data? {
+        guard bytes.count > 4 else { return nil }
+        let length = Int(bytes.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) })
+        let body = bytes.dropFirst(4)
+        guard (1...(512 * 1024 + 32)).contains(length), body.count <= length else { return nil }
+        if body.count == length { return Data(body) }
+        var clear = Data(count: length + 1)
+        let count = clear.withUnsafeMutableBytes { output in body.withUnsafeBytes { input in
+            compression_decode_buffer(output.bindMemory(to: UInt8.self).baseAddress!, output.count,
+                                      input.bindMemory(to: UInt8.self).baseAddress!, input.count, nil, COMPRESSION_LZ4)
+        }}
+        guard count == length else { return nil }
+        clear.removeLast()
+        return clear
     }
 
     /// Called on the tablet. Drain the final ink snapshot on pause, flush the control,
@@ -225,7 +304,8 @@ final class LiveLink {
         onResumeInvitation = nil
         timer?.cancel()
         timer = nil
-        pending.removeAll { control == .stop || ($0.type != 2 && $0.type != 7) }
+        latestSnapshot = nil
+        pending.removeAll { control == .stop || ($0.type != 2 && $0.type != 7 && $0.type != 8) }
         if !sending { sendNext() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in close("Disconnected.") }
     }
@@ -247,7 +327,31 @@ final class LiveLink {
 
     private func received(_ type: UInt8, data: Data) {
         lastReceived = .now
-        if type == 4 {
+        if type == 7, usesBluetooth, data == Self.radioCapability {
+            peerSupportsReceipts = true
+        } else if type == 8 || type == 9 {
+            guard usesBluetooth, peerSupportsReceipts else { close("Unexpected Bluetooth receipt protocol."); return }
+            let id = data.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(as: UInt64.self)) }
+            if type == 9 {
+                if awaitingReceipt == id {
+                    awaitingReceipt = nil
+                    radioReceiptCount += 1
+                    let elapsed = snapshotSentAt.duration(to: .now).components
+                    onRadioReceipt?(Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))
+                    sendNext()
+                }
+            } else {
+                let body = Data(data.dropFirst(8))
+                if role == .mac {
+                    guard let ink = Self.unpackInk(body) else { close("Invalid Bluetooth ink."); return }
+                    onMessage?(2, ink)
+                } else {
+                    guard id != 0 else { close("Invalid Bluetooth picture."); return }
+                    onMessage?(1, body)
+                }
+                if !closed, ending == nil, id != 0 { enqueue(type: 9, data: Data(data.prefix(8)), ordered: true) }
+            }
+        } else if type == 4 {
             if let onResumeInvitation {
                 guard let text = String(data: data, encoding: .utf8),
                       let invitation = try? ProbeInvitation.parse(text) else {
@@ -301,6 +405,7 @@ final class LiveLink {
         timer?.cancel()
         timer = nil
         pending.removeAll()
+        latestSnapshot = nil
         receiveBuffer = Data()
         connection.stateUpdateHandler = nil
         connection.cancel()

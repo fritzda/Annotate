@@ -12,6 +12,8 @@ private struct HostReport: Codable {
     let connection: String
     let capturePhase: String
     let bluetoothControl: LiveBluetoothTraffic?
+    let bluetoothFrameReceipts: Int?
+    let bluetoothLastFrameRoundTripMs: Int?
     let bluetoothChannels: String?
 }
 
@@ -69,6 +71,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private var identity: FixtureIdentity?
     private var activeRoute: HostConnectionRoute?
+    private var frameRoundTripMs: Int?
     private var routeCandidate: LiveListener?
     private var routeAfterDrain: (() -> Void)?
     private var candidateTimeout: Task<Void, Never>?
@@ -562,6 +565,14 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let generation = UUID()
         peerGeneration = generation
         link = peer
+        frameRoundTripMs = nil
+        if peer.usesBluetooth {
+            peer.onRadioReceipt = { [weak self] duration in
+                guard let self, peerGeneration == generation else { return }
+                frameRoundTripMs = duration
+                writeReport()
+            }
+        }
         documents.rotateEpoch()
         peer.onClose = { [weak self] _ in
             guard let self, current == id, peerGeneration == generation else { return }
@@ -736,6 +747,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Fence the producer, consumer and peer callbacks before scheduling native stream teardown.
     private func stopMedia() {
+        link?.discardWaitingSnapshot()
         if let drawing = documents.active?.drawing { activeOverlay?.show(drawing) }
         onStudioDisplayChange?(nil, nil)
         captureStart?.cancel()
@@ -804,6 +816,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 strokeCount: strokes, resumeCount: resumeCount, message: text.stringValue,
                                 connection: connectionPhase, capturePhase: capturePhase,
                                 bluetoothControl: activeRoute == .bluetooth ? LiveMacBluetoothTransport.shared.traffic : nil,
+                                bluetoothFrameReceipts: activeRoute == .bluetooth ? link?.radioReceiptCount : nil,
+                                bluetoothLastFrameRoundTripMs: activeRoute == .bluetooth ? frameRoundTripMs : nil,
                                 bluetoothChannels: LiveMacBluetoothTransport.shared.channelSummary)
         if let data = try? JSONEncoder().encode(status) {
             try? data.write(to: directory.appendingPathComponent("status.json"), options: .atomic)

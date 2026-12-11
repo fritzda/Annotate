@@ -328,9 +328,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         report?.record.state = resuming ? "resuming" : "connecting"
         report?.record.bluetoothControl = invitation.usesBluetooth ? LiveBluetoothTraffic() : nil
         report?.record.bluetoothStage = nil
+        report?.record.bluetoothInkPreviewRoundTripMs = nil
         if invitation.usesBluetooth {
             LivePadBluetoothTransport.shared.onProgress = { [weak self] stage in
-                guard let self, sessionID == id, let report, report.record.bluetoothStage != stage else { return }
+                guard let self, sessionID == id, let report, !report.record.authenticated, report.record.bluetoothStage != stage else { return }
                 report.record.bluetoothStage = stage
                 if !report.record.authenticated { statusLabel.text = stage }
                 report.save(immediately: true)
@@ -357,6 +358,14 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
                 resumeTimeout = nil
             }
             report?.record.authenticated = !inBackground
+            if invitation.usesBluetooth {
+                report?.record.bluetoothStage = "Connected over Bluetooth"
+                connection.onRadioReceipt = { [weak self] duration in
+                    guard let self, sessionID == id else { return }
+                    report?.record.bluetoothInkPreviewRoundTripMs = duration
+                    report?.save()
+                }
+            }
             report?.record.phase = awaitingPauseTicket ? "waitingForPauseTicket" : "waitingForVideo"
             report?.save(immediately: true)
             if !awaitingPauseTicket { statusLabel.text = "Waiting for video…" }
