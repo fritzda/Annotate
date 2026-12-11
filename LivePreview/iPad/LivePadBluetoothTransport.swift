@@ -91,8 +91,11 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         }
         requests[lane] = Request(id: id, lease: lease, complete: completion)
         requests[lane]?.timer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(40)) } catch { return }
-            self?.fail(lane, lease: lease, ProbeFailure("The Bluetooth Mac did not open its encrypted channel. Check Bluetooth and approve the system pairing prompt."))
+            let deadline = lane == .control ? 20 : 40
+            do { try await Task.sleep(for: .seconds(deadline)) } catch { return }
+            let message = "Bluetooth timed out. Tap Connect to retry, or choose USB or Wi-Fi on the Mac."
+            if lane == .control { self?.onProgress?(message) }
+            self?.fail(lane, lease: lease, ProbeFailure(message))
         }
         openRequested()
     }

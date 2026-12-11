@@ -30,6 +30,7 @@ final class LivePadPairing {
     private var bluetoothIDs = Set<UUID>()
     private var bluetoothInfo = [UUID: (LivePairBeacon, ContinuousClock.Instant)]()
     private var lastBluetoothProbe = ContinuousClock.now.advanced(by: .seconds(-10))
+    private var bluetoothRetry: (run: UUID, after: ContinuousClock.Instant)?
     private var lastPoll = ContinuousClock.now.advanced(by: .seconds(-10))
     private var prompted = Set<UUID>()
     private var browser: NWBrowser?
@@ -153,6 +154,11 @@ final class LivePadPairing {
         if let run, UUID(uuidString: run) != nil { UserDefaults.standard.set(run, forKey: stopPreference) }
         queued = nil
         cancelAttempt()
+    }
+
+    func bluetoothFailed(run: String?) {
+        guard let run, let id = UUID(uuidString: run) else { return }
+        bluetoothRetry = (id, .now.advanced(by: .seconds(60)))
     }
 
     private var routes: [Route] {
@@ -350,6 +356,9 @@ final class LivePadPairing {
                     if self.peer == nil { try finishEnrollment(peer) }
                     if let run = response.runID, let text = response.invitation, manual || run != blocked {
                         let invitation = try ProbeInvitation.parse(text)
+                        if invitation.usesBluetooth, !manual, let retry = bluetoothRetry,
+                           retry.run == run, ContinuousClock.now < retry.after { return }
+                        bluetoothRetry = nil
                         if manual { UserDefaults.standard.removeObject(forKey: stopPreference) }
                         receive(run, invitation)
                     } else if manual { status("Choose a display and click Share on \(peer.name).") }
