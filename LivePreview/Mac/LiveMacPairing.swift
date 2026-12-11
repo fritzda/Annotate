@@ -10,7 +10,8 @@ final class LiveMacPairing: NSObject {
     var onRequest: ((LivePairRequest) -> LivePairOffer)?
     private(set) var peer: LivePairRecord?
     private let name = Host.current().localizedName ?? "Mac"
-    private let store = LivePairKeychain()
+    private let store: LivePairKeychain
+    private let makeWirelessListener: (NWParameters) throws -> NWListener
     private let status = NSTextField(wrappingLabelWithString: "Open Annotate on your iPad to pair.")
     private let routeStatus = NSTextField(wrappingLabelWithString: "")
     private let pair = NSButton()
@@ -31,7 +32,10 @@ final class LiveMacPairing: NSObject {
     private var outbound: Task<Void, Never>?
     private var canUseStore = false
 
-    override init() {
+    init(store: LivePairKeychain = LivePairKeychain(),
+         makeWirelessListener: @escaping (NWParameters) throws -> NWListener = { try NWListener(using: $0) }) {
+        self.store = store
+        self.makeWirelessListener = makeWirelessListener
         super.init()
         for (button, title, action) in [(pair, "Pair an iPad", #selector(pairButton)),
             (cancel, "Cancel", #selector(cancelButton)), (forget, "Forget iPad", #selector(forgetButton))] {
@@ -78,7 +82,7 @@ final class LiveMacPairing: NSObject {
             parameters.acceptLocalOnly = true
             parameters.includePeerToPeer = true
             parameters.prohibitedInterfaceTypes = [.cellular]
-            let socket = try NWListener(using: parameters)
+            let socket = try makeWirelessListener(parameters)
             listener = socket
             socket.stateUpdateHandler = { [weak self, weak socket] state in
                 MainActor.assumeIsolated {
