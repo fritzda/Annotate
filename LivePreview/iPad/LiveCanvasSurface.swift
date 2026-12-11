@@ -149,21 +149,22 @@ final class LiveCanvasSurface: UIView {
         canvas.undoManager?.removeAllActions()
     }
 
-    func show(_ frame: LiveVideoFrame) {
+    /// The share grant supplies the coordinate system before either ink or pixels is installed.
+    func configure(for display: LiveDisplayDescriptor) -> CGSize {
         let width: CGFloat = 1024
-        let size = CGSize(width: width, height: width * CGFloat(frame.height) / CGFloat(frame.width))
+        let size = CGSize(width: width, height: width * display.height / display.width)
         if board.bounds.size != size {
-            let oldHeight = board.bounds.height
             board.bounds = CGRect(origin: .zero, size: size)
             canvas.frame = board.bounds
             canvas.contentSize = size
             canvas.contentOffset = .zero
             video?.frame = board.bounds
-            if oldHeight > 0, !canvas.drawing.strokes.isEmpty {
-                canvas.drawing = canvas.drawing.transformed(using: CGAffineTransform(scaleX: 1, y: size.height / oldHeight))
-            }
             setNeedsLayout()
         }
+        return size
+    }
+
+    func show(_ frame: LiveVideoFrame) {
         // A new video layer also needs its frame when reconnecting at the same resolution.
         video?.frame = board.bounds
         layoutIfNeeded()

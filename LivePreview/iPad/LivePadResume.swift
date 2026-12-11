@@ -3,8 +3,8 @@ import Network
 
 /// In-memory authorization for one display share. Each authenticated connection rotates its ticket.
 struct LivePadResume {
-    private let destination: ProbeInvitation.Destination
-    private let port: NWEndpoint.Port
+    private var destination: ProbeInvitation.Destination
+    private var port: NWEndpoint.Port
     private let pin: Data
     private var lastToken: Data
     private(set) var ticket: ProbeInvitation?
@@ -27,6 +27,15 @@ struct LivePadResume {
     mutating func authenticated(using invitation: ProbeInvitation) {
         lastToken = invitation.token
         ticket = nil
+    }
+
+    /// Only the currently authenticated Mac may offer a replacement route to the same pinned key.
+    mutating func redirect(to next: ProbeInvitation) -> Bool {
+        guard next.pin == pin, next.token != lastToken, next.token != ticket?.token else { return false }
+        destination = next.destination
+        port = next.port
+        ticket = next
+        return true
     }
 
     mutating func pause(at now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant {
