@@ -15,7 +15,10 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
         let choices = [true,false].map { desktop in
             UIAction(title: desktop ? "Current Overlay and Canvas" : "Colored Canvas Only",
                      image: UIImage(systemName: desktop ? "display" : "square.fill"),
-                     attributes: studio.ready ? [] : [.disabled]) { [weak self] _ in self?.export(desktop: desktop) }
+                     attributes: studio.ready ? [] : [.disabled]) { [weak self] _ in
+                guard let self else { return }
+                export(desktop: desktop && studio.showsDesktop)
+            }
         }
         return [UIMenu(title: "Save screenshot…", image: UIImage(systemName: "camera"), children: choices)]
     }
@@ -46,7 +49,9 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
             }
             studio.surface.guides.layer.render(in: c)
             if studio.visible {
-                studio.canvas.drawing.image(from: board, scale: format.scale).draw(in: board)
+                studio.canvas.traitCollection.performAsCurrent {
+                    studio.canvas.drawing.image(from: board, scale: format.scale).draw(in: board)
+                }
                 LiveInkRenderer.draw(studio.vectors, in: c, size: board.size)
             }
         }
