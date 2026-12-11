@@ -10,6 +10,7 @@ enum LiveBluetoothLane: CaseIterable, Hashable { case control, pairing
 struct LiveBluetoothAdvertisement: Equatable {
     static let service = CBUUID(string: "DA145BBA-E17D-46D6-9BF3-C8948BB45DE1")
     static let characteristic = CBUUID(string: "5976D774-22FC-41A7-8B9D-A4B5C027FB2A")
+    private static let discoveryPrefix = Data([0x59, 0x76, 0xd7, 0x74, 0xba])
     let instance: UUID
     let control: UInt16
     let pairing: UInt16
@@ -34,6 +35,31 @@ struct LiveBluetoothAdvertisement: Equatable {
             withUnsafeBytes(of: &little) { result.append(contentsOf: $0) }
         }
         return result
+    }
+
+    // The two vendor-specific characteristic types expose the public route during service discovery.
+    // Some bonded hosts discover characteristics reliably but time out on a subsequent ATT value read.
+    var discoveryUUIDs: [CBUUID] {
+        let payload = data
+        return [0, 1].map { part in
+            var uuid = Self.discoveryPrefix
+            uuid.append(UInt8(part))
+            uuid.append(payload.subdata(in: (part * 10)..<((part + 1) * 10)))
+            return CBUUID(data: uuid)
+        }
+    }
+
+    init?(discovering uuids: [CBUUID]) {
+        var halves = [UInt8: Data]()
+        for uuid in uuids {
+            let bytes = uuid.data
+            guard bytes.count == 16, bytes.starts(with: Self.discoveryPrefix) else { continue }
+            let part = bytes[5]
+            guard part <= 1, halves[part] == nil else { return nil }
+            halves[part] = Data(bytes.suffix(10))
+        }
+        guard let first = halves[0], let second = halves[1] else { return nil }
+        self.init(first + second)
     }
 
     func psm(_ lane: LiveBluetoothLane) -> UInt16 { lane == .control ? control : pairing }

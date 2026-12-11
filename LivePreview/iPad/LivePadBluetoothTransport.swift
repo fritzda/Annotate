@@ -241,7 +241,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
             return
         }
         onProgress?("Finding the Bluetooth channel")
-        peripheral.discoverCharacteristics([LiveBluetoothAdvertisement.characteristic], for: service)
+        peripheral.discoverCharacteristics(nil, for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
@@ -252,15 +252,33 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let info = service.characteristics?.first(where: { $0.uuid == LiveBluetoothAdvertisement.characteristic }) else { return }
+        guard devices[peripheral.identifier] === peripheral, service.uuid == LiveBluetoothAdvertisement.service,
+              error == nil, let characteristics = service.characteristics else { return }
+        if let list = LiveBluetoothAdvertisement(discovering: characteristics.map(\.uuid)) {
+            discovered(list, on: peripheral)
+            return
+        }
+        guard let info = characteristics.first(where: { $0.uuid == LiveBluetoothAdvertisement.characteristic }) else { return }
         onProgress?("Reading the Bluetooth channel")
-        peripheral.setNotifyValue(true, for: info); peripheral.readValue(for: info)
+        if info.properties.contains(.notify) { peripheral.setNotifyValue(true, for: info) }
+        peripheral.readValue(for: info)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard devices[peripheral.identifier] === peripheral, error == nil,
-              characteristic.uuid == LiveBluetoothAdvertisement.characteristic, let data = characteristic.value,
-              let info = LiveBluetoothAdvertisement(data) else { return }
+        guard devices[peripheral.identifier] === peripheral,
+              characteristic.uuid == LiveBluetoothAdvertisement.characteristic else { return }
+        if let error {
+            onProgress?("Could not read the Mac’s Bluetooth channels (\((error as NSError).code))")
+            return
+        }
+        guard let data = characteristic.value, let info = LiveBluetoothAdvertisement(data) else {
+            onProgress?("The Mac sent an unreadable Bluetooth channel list (\(characteristic.value?.count ?? 0) bytes)")
+            return
+        }
+        discovered(info, on: peripheral)
+    }
+
+    private func discovered(_ info: LiveBluetoothAdvertisement, on peripheral: CBPeripheral) {
         peers = peers.filter { $0.key == info.instance || $0.value.0 !== peripheral }
         peers[info.instance] = (peripheral, info)
         onProgress?(info.control == 0 ? "Mac pairing is available" : "Mac display channel found")
