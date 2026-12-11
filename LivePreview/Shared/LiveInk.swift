@@ -16,6 +16,8 @@ struct LiveInkStroke: Codable, Equatable, Sendable {
     let color: [Double]
     /// Absent for sampled PencilKit strokes, including documents from the first preview.
     var shape: LiveInkShape? = nil
+    /// Preserved by the iPad when its next full drawing acknowledges a Mac addition.
+    var macID: UUID? = nil
 }
 
 struct LiveInk: Codable, Equatable, Sendable {

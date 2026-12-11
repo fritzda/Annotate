@@ -55,6 +55,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var current: UUID?
     private var lastRun: UUID?
     private var documents = HostDisplaySession()
+    private var macAdditions = MacInkAdditions()
     private var overlays = [UUID: LiveMacInk]()
     private var identity: FixtureIdentity?
     private var activeRoute: HostConnectionRoute?
@@ -262,6 +263,25 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         strokes = drawing.strokes.count
         documents.rotateEpoch()
         if link != nil { announceDisplay() }
+    }
+
+    func addMacStroke(_ stroke: LiveInkStroke, epoch: UUID) -> Bool {
+        guard activeDisplayEpoch == epoch, let drawing = activeDrawing, activeScreen != nil,
+              let next = macAdditions.add(stroke, to: drawing, epoch: epoch) else { return false }
+        storeMacDrawing(next)
+        return true
+    }
+
+    func rejectMacStroke(_ id: UUID, epoch: UUID) {
+        guard let drawing = activeDrawing, macAdditions.reject(id, epoch: epoch) else { return }
+        storeMacDrawing(LiveInk(strokes: drawing.strokes.filter { $0.macID != id }))
+    }
+
+    private func storeMacDrawing(_ drawing: LiveInk) {
+        documents.replaceActiveDrawing(drawing)
+        activeOverlay?.show(drawing)
+        strokes = drawing.strokes.count
+        writeReport(force: true)
     }
 
     func clearAuthorizedDrawings(all: Bool) {
@@ -511,12 +531,13 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 finish("The iPad sent an invalid drawing update.", failed: true); return
             }
             if state == "changingRoute", update.isPreview { return }
-            activeOverlay?.show(update.ink)
+            let drawing = macAdditions.merge(update.ink, epoch: packet.epoch, preview: update.isPreview)
+            activeOverlay?.show(drawing)
             updates += 1
             if !update.isPreview {
-                let changedCount = strokes != update.ink.strokes.count
-                documents.replaceActiveDrawing(update.ink)
-                strokes = update.ink.strokes.count
+                let changedCount = strokes != drawing.strokes.count
+                documents.replaceActiveDrawing(drawing)
+                strokes = drawing.strokes.count
                 writeReport(force: changedCount)
             }
         }
