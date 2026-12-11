@@ -25,6 +25,7 @@ final class LiveStudioPad {
     private var lastDraftSent = -Double.infinity
     var color: UIColor = .systemRed
     var onPickerInkColor: ((UIColor) -> Void)?
+    var onPickerInkStyle: ((LiveStudioTool, CGFloat, CGFloat) -> Void)?
     private var updatingPicker = false
     var style: ((LiveStudioTool) -> (width: CGFloat, opacity: CGFloat))?
     var cursorDiameter: ((LiveStudioTool) -> CGFloat)?
@@ -114,6 +115,7 @@ final class LiveStudioPad {
         if var ink = value as? PKInkingTool {
             let next: LiveStudioTool = ink.inkType == .marker ? .marker : .pen
             if tool == next {
+                onPickerInkStyle?(next, ink.width, ink.color.cgColor.alpha)
                 color = ink.color.withAlphaComponent(1)
                 onPickerInkColor?(color)
             } else {
