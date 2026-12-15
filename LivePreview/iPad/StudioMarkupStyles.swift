@@ -81,13 +81,4 @@ final class StudioMarkupStyles: LiveStudioFeature {
         studio.refresh()
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .ink || section == .settings else { return [] }
-        let choices = LiveStudioTool.allCases.map { tool in
-            UIAction(title: tool.title, image: UIImage(systemName: tool.symbol)) { [weak self] _ in
-                self?.studio.showToolInspector(tool)
-            }
-        }
-        return [UIMenu(title: "Tool settings", image: UIImage(systemName: "slider.horizontal.3"), children: choices)]
-    }
 }

@@ -27,15 +27,6 @@ final class StudioGuides: LiveStudioFeature {
         }
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .canvas || section == .settings else { return [] }
-        let items = Pattern.allCases.map { pattern in
-            UIAction(title: pattern.rawValue.capitalized, state: preference.value == pattern ? .on : .off) { [weak self] _ in
-                self?.pattern = pattern
-            }
-        }
-        return [UIMenu(title: "Guides", image: UIImage(systemName: "grid"), children: items)]
-    }
     final class PatternView: UIView {
         var pattern = Pattern.none { didSet { setNeedsDisplay() } }
         override func draw(_ rect: CGRect) {

@@ -135,13 +135,6 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         }
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .settings else { return [] }
-        return [UIAction(title: "Trackpad gestures", image: UIImage(systemName: "hand.draw")) { [weak self] _ in
-            self?.studio.showSettings(.gestures)
-        }]
-    }
-
     private func invalidateTouches() {
         recognizer.invalidate()
         tapTimer?.cancel()

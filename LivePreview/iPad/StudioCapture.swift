@@ -10,18 +10,6 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
     private var exportFolder: URL?
     required init(studio: LiveStudioPad) { self.studio = studio }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .share else { return [] }
-        let choices = [true,false].map { desktop in
-            UIAction(title: desktop ? "Current Overlay and Canvas" : "Colored Canvas Only",
-                     image: UIImage(systemName: desktop ? "display" : "square.fill"),
-                     attributes: studio.ready ? [] : [.disabled]) { [weak self] _ in
-                guard let self else { return }
-                requestExport(includeDesktop: desktop)
-            }
-        }
-        return [UIMenu(title: "Save screenshot…", image: UIImage(systemName: "camera"), children: choices)]
-    }
     func requestExport(includeDesktop: Bool) {
         guard studio.ready, let epoch = studio.controller.activeDisplayEpoch else { return }
         studio.dismissPanel { [weak self] in

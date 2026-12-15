@@ -22,15 +22,6 @@ final class StudioDrawingLibrary: LiveStudioFeature {
         }
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .share else { return [] }
-        return [UIAction(title: "Save Drawing…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-            self?.open(saving: true)
-        }, UIAction(title: "Restore Drawing…", image: UIImage(systemName: "folder")) { [weak self] _ in
-            self?.open(saving: false)
-        }]
-    }
-
     fileprivate func snapshot(on target: LibraryDisplayTarget) throws -> LibraryDrawing {
         try target.check(active)
         guard let studio else { throw LibraryDisplayTarget.Failure.displayChanged }

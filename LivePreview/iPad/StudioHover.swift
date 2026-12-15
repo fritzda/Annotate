@@ -29,13 +29,6 @@ final class StudioHover: NSObject, LiveStudioFeature {
         }
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .settings else { return [] }
-        return [UIAction(title: "Hover cursor size", image: UIImage(systemName: "scope")) { [weak self] _ in
-            guard let self else { return }
-            studio.showSettings()
-        }]
-    }
     @objc private func hover(_ g: UIHoverGestureRecognizer) {
         switch g.state {
         case .began, .changed:

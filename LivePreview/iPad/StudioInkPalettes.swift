@@ -211,7 +211,6 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         })
         (studio.controller.presentedViewController ?? studio.controller).present(alert, animated: true)
     }
-    func items(in section: StudioMenuSection) -> [UIMenuElement] { section == .ink ? [paletteMenu()] : [] }
 }
 
 @MainActor

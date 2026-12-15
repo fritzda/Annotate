@@ -11,11 +11,6 @@ final class StudioClearDrawings: LiveStudioFeature {
         button.addAction(UIAction { [weak self] _ in self?.confirm() }, for: .touchUpInside)
     }
     func toolbarButtons() -> [UIButton] { [button] }
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .drawing else { return [] }
-        return [UIAction(title: "Clear annotations…", image: UIImage(systemName: "trash"),
-                         attributes: studio.ready ? [.destructive] : [.disabled]) { [weak self] _ in self?.confirm() }]
-    }
     private func confirm() {
         guard studio.ready, let epoch = studio.controller.activeDisplayEpoch else { return }
         let alert = UIAlertController(title: "Clear annotations?", message: nil, preferredStyle: .actionSheet)

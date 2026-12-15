@@ -28,10 +28,4 @@ final class StudioCanvasColor: LiveStudioFeature {
         studio.refresh()
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .settings || section == .canvas else { return [] }
-        return [UIAction(title: "Canvas color and opacity", image: UIImage(systemName: "paintpalette")) { [weak self] _ in
-            self?.studio.showSettings()
-        }]
-    }
 }

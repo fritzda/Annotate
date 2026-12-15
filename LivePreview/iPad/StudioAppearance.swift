@@ -27,13 +27,4 @@ final class StudioAppearance: LiveStudioFeature {
         }
     }
 
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .settings else { return [] }
-        let choices = Choice.allCases.map { choice in
-            UIAction(title: choice.title, state: preference.value == choice ? .on : .off) { [weak self] _ in
-                self?.choice = choice
-            }
-        }
-        return [UIMenu(title: "Appearance", image: UIImage(systemName: "circle.lefthalf.filled"), children: choices)]
-    }
 }

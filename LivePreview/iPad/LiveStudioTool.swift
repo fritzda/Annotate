@@ -39,27 +39,11 @@ enum LiveStudioTool: String, CaseIterable, Codable {
     var isPencilKit: Bool { self == .pen || self == .marker || self == .eraser }
 }
 
-enum StudioMenuSection: CaseIterable {
-    case tools, ink, drawing, canvas, settings, share
-
-    var title: String {
-        switch self {
-        case .tools: "Tools"
-        case .ink: "Ink"
-        case .drawing: "Drawing"
-        case .canvas: "Canvas"
-        case .settings: "Settings"
-        case .share: "Save and share"
-        }
-    }
-}
-
 @MainActor
 protocol LiveStudioFeature: AnyObject {
     init(studio: LiveStudioPad)
     var tools: [LiveStudioTool] { get }
     func toolbarButtons() -> [UIButton]
-    func items(in section: StudioMenuSection) -> [UIMenuElement]
     func refresh()
     func receive(_ command: LiveStudioCommand) -> Bool
 }
@@ -67,7 +51,6 @@ protocol LiveStudioFeature: AnyObject {
 extension LiveStudioFeature {
     var tools: [LiveStudioTool] { [] }
     func toolbarButtons() -> [UIButton] { [] }
-    func items(in section: StudioMenuSection) -> [UIMenuElement] { [] }
     func refresh() {}
     func receive(_ command: LiveStudioCommand) -> Bool { false }
 }

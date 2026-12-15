@@ -10,12 +10,6 @@ final class StudioAnnotationVisibility: LiveStudioFeature {
         button.addAction(UIAction { [weak self] _ in self?.toggle() }, for: .touchUpInside)
     }
     func toolbarButtons() -> [UIButton] { [button] }
-    func items(in section: StudioMenuSection) -> [UIMenuElement] {
-        guard section == .drawing else { return [] }
-        return [UIAction(title: studio.visible ? "Hide annotations" : "Show annotations",
-                         image: UIImage(systemName: studio.visible ? "eye" : "eye.slash"),
-                         attributes: studio.ready ? [] : [.disabled]) { [weak self] _ in self?.toggle() }]
-    }
     private func toggle() {
         guard studio.ready else { return }
         studio.visible.toggle()
