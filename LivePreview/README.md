@@ -4,7 +4,11 @@ The Mac shares the selected display with a paired iPad over local Wi-Fi, nearby 
 
 ## Draw, customize and export
 
-The iPad toolbar has freehand tools, filled and outline shapes, line and arrow tools, five ink swatches, visibility and trash. Drag a temporary arrow and lift to dismiss it. The eye hides the drawing on both devices. Trash asks whether to clear the current display or all shared displays. On the Mac, choose **Annotation Toolbar…** and enable **Draw on Mac** to add marks to the same drawing.
+The iPad’s Studio rail starts on the left and remembers the edge you choose. Drag its handle to an edge, or tap the handle and choose a position. In a small window, **More tools and actions** keeps every tool available, including the filled and outline shapes and both arrows. Tap the ink swatches to change color or open the palette to edit them.
+
+Tap a tool to select it. Double-tap or hold it to open a picker beside the rail. The pen, highlighter, outline shapes, line and arrows each offer five stroke widths. Rectangles have square or beveled corners. Arrows have open, filled or double-ended tips. For precise width, opacity or hover diameter, open **Settings → General → Detailed Tool Controls**.
+
+Drag a temporary arrow and lift to dismiss it. The eye hides the drawing on both devices. Trash asks whether to clear the current display or all shared displays. On the Mac, choose **Annotation Toolbar…** and enable **Draw on Mac** to add marks to the same drawing.
 
 **Canvas** switches between the live image and blank paper and offers a grid, dots or ruled lines. **Settings** controls appearance, hover, tool styles, paper and toolbar colors. Under **Save and share**, Save Drawing and Restore Drawing open the same named library. The drawing’s menu offers rename, replace and delete. **Save screenshot** opens the Files picker. **Current Overlay and Canvas** exports the currently shown background and visible ink. **Colored Canvas Only** uses the selected paper color beneath the visible ink. Both include active guides.
 
