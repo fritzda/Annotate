@@ -114,6 +114,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var activeDisplayHandle: UUID? { documents.selection }
     var activeDisplayEpoch: UUID? { state == "live" ? documents.epoch : nil }
     var activeScreen: NSScreen? { documents.active?.grant.authorizedScreen() }
+    var cursorPeerName: String? { sharePeer?.isRemembered == true ? pairing.peer?.name : nil }
     var activeDrawing: LiveInk? { documents.active?.drawing }
     var activeHistory: LiveInkHistory? { documents.active?.history }
     var activeOverlay: LiveMacInk? { documents.selection.flatMap { overlays[$0] } }

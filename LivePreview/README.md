@@ -34,7 +34,7 @@ The Mac connection picker can move an active share between **Local Wi-Fi** and *
 
 Use the directly distributed Mac host for cursor control. Build it with `LIVE_MAC_PROFILE=direct-cable` for either Wi-Fi or USB. Apple lists cross-app assistive Accessibility among the App Sandbox restrictions. [Apple’s App Sandbox guidance](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox)
 
-After video appears, turn on **Allow iPad cursor on this display** in the Mac window, or choose **Allow iPad Cursor on Shared Display** from the menu bar. Grant Annotate Live Accessibility access if macOS asks, then choose the menu command again. Tap **Mac cursor** on the iPad. Touch or hover with a compatible Pencil to position the pointer directly on that display. Tap to click, double-tap to double-click, or hold briefly and slide to drag. Lifting drops the item. The display grant lets you click between ordinary Mac app windows. The local host and system privacy controls are excluded.
+After video appears, tap **Mac cursor** on the iPad. In Annotate Live on the Mac, choose **Allow on This Display**. If asked, enable Annotate Live under **System Settings → Privacy & Security → Accessibility** and return to the app you want to control. The host completes the approved request while that display session stays connected. Its sharing window moves out of the way on the controlled display. The Annotate Live menu bar icon can show the window again, stop cursor control, or enable it manually using **Allow iPad Cursor on Shared Display**. Touch or hover with a compatible Pencil to position the pointer directly on that display. Tap to click, double-tap to double-click, or hold briefly and slide to drag. Lifting drops the item. The display grant lets you click between ordinary Mac app windows. The local host and system privacy controls are excluded.
 
 For a single document, bring a Safari, Preview, Finder or TextEdit window forward and choose **Allow iPad Cursor in Frontmost Window** in the status menu. This grant follows that document and ends when focus changes. Either grant ends on disconnection, a display switch or permission loss. A held drag renews every 100 ms and releases after 500 ms without a valid move or hold.
 
@@ -42,22 +42,19 @@ Choose **Settings → Trackpad gestures → Always On** to use gestures while dr
 
 | iPad gesture | Mac action |
 | --- | --- |
-| Two-finger slide | Native horizontal and vertical wheel scrolling with the display grant. The window grant moves the accessible scroll bar under the gesture when it exposes a writable value. |
+| Two-finger slide | Native horizontal and vertical scrolling in the view where the gesture begins. Both slow and fast slides work with the display grant. The window grant moves the accessible scroll bar under the gesture when it exposes a writable value. |
 | Two-finger tap | Optional native secondary click. A compatible Pencil can also use its barrel double-tap at the recent cursor position. |
 | Pinch or spread | Step the foreground Safari or Preview document's Zoom Out or Zoom In command. |
 | Two-finger double-tap | Optional Smart Zoom alternative. Toggle one app zoom step in Safari or Preview. |
 | Two-finger twist | Optional Preview Rotate Left or Rotate Right command, one quarter-turn per gesture. |
 | Three-finger horizontal swipe | Safari or Finder Back/Forward, or Preview Previous/Next Page, when the OS delivers the gesture to the canvas. |
 
-Zoom, rotation and navigation use enabled English-language app menu commands in the foreground window under the gesture. Native trackpad magnification, content-aware Smart Zoom, continuous rotation, Mission Control, Spaces and other OS-reserved gestures are unavailable. The fixture constructs real Quartz records without posting input. Physical gesture effects in third-party windows require a separate user-operated check. [Safari gesture and shortcut reference](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac) · [Preview shortcut reference](https://support.apple.com/guide/preview/keyboard-shortcuts-cpprvw0003/mac)
+Zoom, rotation and navigation use enabled English-language app menu commands in the foreground window under the gesture. Native trackpad magnification, content-aware Smart Zoom, continuous rotation, Mission Control, Spaces and other OS-reserved gestures are unavailable. The fixture drives UIKit touch samples through the cursor tool and sends its control records through an authenticated loopback connection to a private AppKit document. It checks native cursor positions and scroll offsets. Physical gesture effects in third-party windows require a separate user-operated check. [Safari gesture and shortcut reference](https://support.apple.com/guide/safari/keyboard-shortcuts-and-gestures-cpsh003/mac) · [Preview shortcut reference](https://support.apple.com/guide/preview/keyboard-shortcuts-cpprvw0003/mac)
 
-Run the input fixture from the repository root on a Mac.
+Run the input fixtures from the repository root in a logged-in Mac session.
 
 ```sh
-xcrun swiftc -swift-version 6 -parse-as-library LivePreview/Shared/LiveTrackpad.swift \
-  LivePreview/Mac/TrackpadWindow.swift LivePreview/Mac/TrackpadDisplay.swift \
-  LivePreview/Tests/TrackpadChecks.swift -o /tmp/annotate-trackpad-check
-/tmp/annotate-trackpad-check
+sh LivePreview/Tests/check-trackpad.sh /tmp/annotate-trackpad-checks
 ```
 
 ## Signed-device result

@@ -290,7 +290,7 @@ struct StudioGestureSettings: View {
                           systemImage: "cursorarrow")
                         .font(.subheadline.weight(.medium))
                     if trackpad.controlledApp == nil {
-                        Text("Allow iPad cursor control from the Mac status menu.")
+                        Text(trackpad.accessGuidance)
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

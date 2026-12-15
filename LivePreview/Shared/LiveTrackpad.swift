@@ -33,9 +33,34 @@ struct TrackpadInput: Codable, Equatable {
     }
 }
 
+extension TrackpadInput {
+    init?(action: TrackpadAction, at point: CGPoint, in bounds: CGRect, grant: UUID, gesture: UUID,
+          sequence: UInt64, dx: Double, dy: Double) {
+        guard bounds.width > 0, bounds.height > 0, point.x.isFinite, point.y.isFinite else { return nil }
+        self.init(grant: grant, gesture: gesture, sequence: sequence, action: action,
+                  u: max(0, min(1, (point.x - bounds.minX) / bounds.width)),
+                  v: max(0, min(1, (point.y - bounds.minY) / bounds.height)), dx: dx, dy: dy)
+    }
+}
+
 struct TrackpadGrant: Codable {
     let id: UUID
     let app: String
+}
+
+/// A denial can explain the next local action without granting input or accepting remote text.
+enum TrackpadAccessStatus: String, Codable {
+    case off, awaitingApproval, accessibility, directHost, declined
+
+    var guidance: String {
+        switch self {
+        case .off: "On your Mac, enable “Allow iPad cursor on this display”"
+        case .awaitingApproval: "Approve cursor control in Annotate Live on your Mac"
+        case .accessibility: "Allow Annotate Live in your Mac’s Accessibility settings"
+        case .directHost: "Open the directly distributed Annotate Live host on your Mac to use the cursor"
+        case .declined: "Cursor stays off. You can enable it in Annotate Live on your Mac."
+        }
+    }
 }
 
 /// Authorization, ordering and the button lease are independent of system event delivery.
@@ -130,8 +155,11 @@ struct TrackpadPair {
         }
         switch mode {
         case .scroll:
-            let dx = here.x - lastCenter.x, dy = here.y - lastCenter.y
-            lastCenter = here
+            // Quantize total travel so slow motion accumulates and a stationary half-pixel never oscillates.
+            let snapped = CGPoint(x: center.x + (here.x - center.x).rounded(),
+                                  y: center.y + (here.y - center.y).rounded())
+            let dx = snapped.x - lastCenter.x, dy = snapped.y - lastCenter.y
+            lastCenter = snapped
             guard dx != 0 || dy != 0 else { return nil }
             return .scroll(max(-240, min(240, dx)), max(-240, min(240, dy)))
         case .pinch where abs(scale) >= log(1.18):

@@ -77,7 +77,11 @@ final class StudioTrackpadRecognizer: UIGestureRecognizer {
         if !lifting {
             position = centroid()
             if peak == 2 { updatePair() }
-            if peak == 1 { moved = moved || hypot(position.x - start.x, position.y - start.y) > 6 }
+            if peak == 1 {
+                moved = moved || hypot(position.x - start.x, position.y - start.y) > 6
+                // The last touch sample often lands inside the move throttle.
+                if cursor, moved, !held { emit(.move) }
+            }
             if held { release(.dragEnd); moved = true }
             lifting = true
         }
@@ -117,7 +121,9 @@ final class StudioTrackpadRecognizer: UIGestureRecognizer {
         guard fingers.count == 2,
               let output = pair?.update(fingers[0].location(in: view), fingers[1].location(in: view), rotation: rotation) else { return }
         switch output {
-        case let .scroll(dx, dy): eventHandler?(.scroll, position, gesture, dx, dy)
+        case let .scroll(dx, dy):
+            // A wheel belongs to the view under the initial two-finger contact.
+            eventHandler?(.scroll, start, gesture, dx, dy)
         case .action(let action): emit(action)
         }
     }
