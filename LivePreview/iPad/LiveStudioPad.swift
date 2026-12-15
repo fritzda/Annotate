@@ -342,7 +342,7 @@ final class LiveStudioPad: ObservableObject {
         grip.accessibilityLabel = "Toolbar position"
         grip.accessibilityHint = "Choose an edge or drag the handle to an edge of the canvas."
         grip.accessibilityIdentifier = "studio.toolbarPosition"
-        grip.setImage(UIImage(systemName: "circle.grid.2x3.fill"), for: .normal)
+        grip.setImage(UIImage(systemName: "circle.grid.3x3.fill"), for: .normal)
         grip.showsMenuAsPrimaryAction = true
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragToolbar(_:)))
         grip.addGestureRecognizer(drag)

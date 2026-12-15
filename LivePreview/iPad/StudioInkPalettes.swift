@@ -11,6 +11,7 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
     private let add = UIButton(type: .system)
     private let chooser = UIButton(type: .system)
     private let compact = InkSwatchButton(type: .custom)
+    private let paletteGlyph = UIImage(systemName: "paintpalette", withConfiguration: StudioRailStyle.symbol)
     private var requestedSlots = Int.max
     private weak var editor: UIColorPickerViewController?
     private var editingPalette = ""
@@ -63,6 +64,11 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
 
     @discardableResult func toolbarGroup(slots: Int) -> UIStackView {
         requestedSlots = slots
+        let inkAlreadyVisible = slots < fullSlotCount && book.slot < slots - 1
+        if inkAlreadyVisible != (compact.image(for: .normal) != nil) {
+            compact.setImage(inkAlreadyVisible ? paletteGlyph : nil, for: .normal)
+            compact.setNeedsDisplay()
+        }
         let visible: [UIButton] = slots >= fullSlotCount ? buttons + [add, chooser]
             : Array(buttons.prefix(max(0, slots - 1))) + [compact]
         group.replaceToolbarItems(with: visible)
@@ -249,6 +255,10 @@ private final class InkSwatchButton: UIButton {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     override func draw(_ rect: CGRect) {
+        if image(for: .normal) != nil {
+            super.draw(rect)
+            return
+        }
         let disc = CGRect(x: bounds.midX - 9, y: bounds.midY - 9, width: 18, height: 18)
         let swatch = UIBezierPath(ovalIn: disc)
         ink.setFill(); swatch.fill()

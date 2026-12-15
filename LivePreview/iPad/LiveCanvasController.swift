@@ -138,6 +138,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         statusLabel.textColor = StudioRailStyle.glyph
         statusLabel.text = "Waiting for Mac"
         statusLabel.accessibilityIdentifier = "liveStatus"
+        statusLabel.setContentHuggingPriority(UILayoutPriority(249), for: .horizontal)
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         displayButton.setImage(UIImage(systemName: "display.2"), for: .normal)
         displayButton.accessibilityLabel = "Choose Mac display"
@@ -165,7 +166,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         statusBar.alignment = .center
         for button in [displayButton, videoButton, settingsButton, connectionButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let width = button === displayButton ? button.widthAnchor.constraint(equalToConstant: 44)
+                                                 : button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
         }
         for item in [statusBar, surface] {
             view.addSubview(item)

@@ -27,6 +27,12 @@ private enum StudioInspectorChecks {
         controller.view.layoutIfNeeded()
         let gear = controller.settingsButton
         let statusBar = gear.superview as! UIStackView
+        let display = statusBar.arrangedSubviews.first { $0.accessibilityIdentifier == "liveDisplayPicker" }!
+        let title = statusBar.arrangedSubviews.first { $0.accessibilityIdentifier == "liveStatus" }!
+        let hasFixedIcon = display.constraints.contains { $0.firstAttribute == .width && $0.relation == .equal && $0.constant == 44 && $0.isActive }
+        precondition(hasFixedIcon && title.contentHuggingPriority(for: .horizontal) < display.contentHuggingPriority(for: .horizontal),
+                     "Surplus header width should belong to the display name")
+        precondition(studio.toolbar.grip.image(for: .normal) != nil, "The toolbar position handle needs a visible symbol")
         precondition(gear.accessibilityIdentifier == "studio.settings" && gear.menu == nil)
         controller.positionSettings(in: studio.toolbar)
         precondition(!statusBar.arrangedSubviews.contains(gear) && studio.toolbar.arrangedSubviews.filter { $0 === gear }.count == 1)
@@ -100,6 +106,7 @@ private enum StudioInspectorChecks {
             guard tool.hasStrokeWidth else { continue }
             let widths = StudioMarkupStyles.widths(for: tool)
             precondition(Set(widths).count == 5 && widths.sorted() == widths)
+            precondition(widths.contains(StudioMarkupStyles.Values.initial(tool).width), "The default width must select a preset")
             let shape = studio.shapes[tool]
             let centerY = Int(pane.preferredSize.height) - 30 - (shape?.isRectangle == true || shape == .arrow ? 44 : 0)
             for (ink, rgb): (UIColor, [Int]) in [(.red, [255, 0, 0]), (.black, [0, 0, 0]), (.white, [255, 255, 255])] {

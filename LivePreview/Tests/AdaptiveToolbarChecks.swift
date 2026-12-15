@@ -130,8 +130,12 @@ enum AdaptiveToolbarChecks {
             precondition(picker.showsMenuAsPrimaryAction && picker.accessibilityValue?.contains("Workshop") == true)
             UIControl().sendAction(colors.last!)
             precondition(inks.toolbarButtons().last?.isSelected == true && studio.color.isEqual(inks.swatch(24)))
+            precondition(picker.image(for: .normal) == nil, "A hidden ink color must be shown on the chooser")
             UIControl().sendAction(colors.first!)
-            precondition(inks.toolbarButtons().first?.isSelected == true)
+            let firstInk = inks.toolbarButtons().first!
+            precondition(firstInk.isSelected)
+            precondition((picker.image(for: .normal) != nil) == mounted.contains(firstInk),
+                         "Show the palette symbol when a separate swatch already shows the current ink")
         }
     }
 

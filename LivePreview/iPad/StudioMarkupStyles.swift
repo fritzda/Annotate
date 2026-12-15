@@ -60,7 +60,7 @@ final class StudioMarkupStyles: LiveStudioFeature {
 
     static func widths(for tool: LiveStudioTool) -> [Double] {
         switch tool {
-        case .pen: [1, 3, 6, 12, 24]
+        case .pen: [1, 4, 6, 12, 24]
         case .marker: [8, 12, 18, 30, 48]
         default: [1, 4, 10, 24, 48]
         }
