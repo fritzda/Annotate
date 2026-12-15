@@ -228,7 +228,9 @@ final class StudioToolbarContents: UIStackView {
         let handle = slots >= tail.count + 3 ? [grip] : []
         let available = slots - handle.count - tail.count - 1  // one slot for ink
         let directHistory = Array(history.prefix(available - 1))
-        let primary = [LiveStudioTool.pen, .marker, .eraser, .cursor].filter { $0 != studio.tool }
+        // Keep the pointer and recent shape variants under the hand before using extra slots for swatches.
+        let primary = [LiveStudioTool.pen, .marker, .eraser, .cursor, .laser,
+                       lastVariant[.rectangle] ?? .rectangle, lastVariant[.arrow] ?? .arrow].filter { $0 != studio.tool }
         let choices = ([studio.tool] + primary).prefix(available - directHistory.count)
         let directTools = tools.filter(choices.contains).compactMap { buttons[$0] }
         let inkSlots = 1 + available - directTools.count - directHistory.count

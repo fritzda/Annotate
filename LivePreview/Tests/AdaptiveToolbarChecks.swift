@@ -24,6 +24,9 @@ enum AdaptiveToolbarChecks {
                 if length == 320 {
                     precondition(ids.contains("studio.moreTools") && ids.contains("studio.inkColors"))
                     precondition(!ids.contains("studio.filledRectangle") && !ids.contains("studio.temporaryArrow"))
+                } else if length == 820 {
+                    precondition(ids.contains("studio.laser") && ids.contains("studio.rectangle"),
+                                 "A typical iPad rail should expose the laser and a drawing shape directly")
                 } else if length == 900 {
                     precondition(ids.contains("studio.rectangle") && ids.contains("studio.ellipse") && ids.contains("studio.arrow"))
                     precondition(!ids.contains("studio.filledRectangle") && !ids.contains("studio.filledEllipse") && !ids.contains("studio.temporaryArrow"))
