@@ -1,6 +1,12 @@
 # Annotate Live device preview
 
-The Mac shares one selected display with a paired iPad over local Wi-Fi. Draw directly on the iPad with Apple Pencil. The iPad renders ink locally and sends the drawing to a click-through overlay on that Mac display. ScreenCaptureKit excludes the host and its overlay so the video under the Pencil stays clean. Use **Stop Sharing** on the Mac to end the session.
+The Mac shares the selected display with a paired iPad over local Wi-Fi, nearby Wi-Fi, USB or Bluetooth. USB requires the directly distributed Mac host. Draw on the live image with Apple Pencil or a finger. The iPad renders ink locally and sends the drawing to the Mac overlay. ScreenCaptureKit excludes the host and its overlay from the video. Use **Stop Sharing** on the Mac to end the session.
+
+## Draw, customize and export
+
+The iPad toolbar has freehand tools, filled and outline shapes, line and arrow tools, five ink swatches, visibility and trash. Drag a temporary arrow and lift to dismiss it. The eye hides the drawing on both devices. Trash asks whether to clear the current display or all shared displays. On the Mac, choose **Annotation Toolbar…** and enable **Draw on Mac** to add marks to the same drawing.
+
+**Canvas** switches between the live image and blank paper and offers a grid, dots or ruled lines. **Settings** controls appearance, hover, tool styles, paper and toolbar colors. Under **Save and share**, Save Drawing and Restore Drawing open the same named library. The drawing’s menu offers rename, replace and delete. **Save screenshot** opens the Files picker. **Current Overlay and Canvas** exports the currently shown background and visible ink. **Colored Canvas Only** uses the selected paper color beneath the visible ink. Both include active guides.
 
 ## Pair and reconnect
 
@@ -24,7 +30,7 @@ The Mac connection picker can move an active share between **Local Wi-Fi** and *
 
 Use the directly distributed Mac host for cursor control. Build it with `LIVE_MAC_PROFILE=direct-cable` for either Wi-Fi or USB. Apple lists cross-app assistive Accessibility among the App Sandbox restrictions. [Apple’s App Sandbox guidance](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox)
 
-After video appears, open **Annotate Live** in the Mac menu bar and select **Allow iPad Cursor on Shared Display**. Grant Annotate Live Accessibility access if macOS asks, then choose the menu command again. Tap **Mac cursor** on the iPad. Touch or hover with a compatible Pencil to position the pointer directly on that display. Tap to click, double-tap to double-click, or hold briefly and slide to drag. Lifting drops the item. The display grant lets you click between ordinary Mac app windows. The local host and system privacy controls are excluded.
+After video appears, turn on **Allow iPad cursor on this display** in the Mac window, or choose **Allow iPad Cursor on Shared Display** from the menu bar. Grant Annotate Live Accessibility access if macOS asks, then choose the menu command again. Tap **Mac cursor** on the iPad. Touch or hover with a compatible Pencil to position the pointer directly on that display. Tap to click, double-tap to double-click, or hold briefly and slide to drag. Lifting drops the item. The display grant lets you click between ordinary Mac app windows. The local host and system privacy controls are excluded.
 
 For a single document, bring a Safari, Preview, Finder or TextEdit window forward and choose **Allow iPad Cursor in Frontmost Window** in the status menu. This grant follows that document and ends when focus changes. Either grant ends on disconnection, a display switch or permission loss. A held drag renews every 100 ms and releases after 500 ms without a valid move or hold.
 
@@ -74,19 +80,19 @@ When you switch iPad apps, the Mac pauses video and keeps the drawing visible. T
 
 ## Interaction and video
 
-**Bluetooth** uses public CoreBluetooth LE connection-oriented L2CAP. Select **Bluetooth** on the Mac, then open **Connect → Find Macs over Bluetooth** on the iPad. Allow Bluetooth on both devices and approve the system pairing prompt if it appears. The Mac publishes an encrypted channel for the normal pairing protocol and a separate encrypted channel for the display session. Wi-Fi discovery, USB pairing and Bluetooth pairing can run independently. The display channel carries the existing pinned TLS 1.3 session, including video, ink and authorized controls. Both Mac build profiles support this route.
+**Bluetooth** uses public Core Bluetooth LE L2CAP. Select **Bluetooth** on the Mac, then open **Connect → Find Macs over Bluetooth** on the iPad. Allow Bluetooth on both devices. The Mac publishes separate setup and display channels. The numeric comparison and local approval establish app trust. The display channel uses a certificate-pinned TLS 1.3 session for video, ink and authorized controls, including when the devices have no system Bluetooth bond. Both Mac build profiles implement this route. [Apple L2CAP channels](https://developer.apple.com/documentation/corebluetooth/cbl2capchannel)
 
-Bluetooth capture targets two frames per second, a 512-pixel longest edge and 160 kbit/s H.264. Actual performance depends on the radio. Each endpoint's aggregate `bluetoothControl.fromRadio` and `toRadio` counters measure bytes on the display channel, independently of setup traffic. The local fixture tests partial reads and writes through both production stream bridges. A physical run must show increasing counters and changing rendered frames before reporting device performance. [Apple L2CAP channels](https://developer.apple.com/documentation/corebluetooth/cbl2capchannel)
+Bluetooth capture targets a 1024-pixel longest edge, up to six changed pictures per second and a 480 kbit/s H.264 encoding target. Actual delivery depends on the screen content and radio. Unchanged pictures cost no further video bandwidth. Updated peers acknowledge pictures and ink previews so a slow radio can send the current state without replaying a queue of old previews. Final ink is compressed and delivered in order. The Mac status reports frame receipt round-trip time and both endpoints report bytes crossing the Bluetooth display channel.
 
 The USB transport uses one iPad application port and two local-only TCP endpoints. The Mac selects an attached USB device from its system multiplexer, connects to the foreground iPad app, and forwards the iPad's TLS connection to the Mac's loopback-only listener. Both peers still check the TLS certificate and invitation before sharing. Cable discovery can fail when the Mac app's sandbox denies access to the system multiplexer. The system socket protocol used by this transport is undocumented by Apple. [USB multiplexing protocol implementation](https://github.com/libimobiledevice/libusbmuxd)
 
-To build the cable-capable Mac variant, set `LIVE_MAC_PROFILE=direct-cable` and `LIVE_SIGN_IDENTITY` when invoking `build-mac.sh`. This produces a hardened, directly distributed Mac host. The default `sandbox` profile offers Wi-Fi. On the M4, the same inventory probe saw one USB device as an ordinary Mac executable and failed with the shipping App Sandbox entitlements. Both variants still require local Screen Recording approval. The iPad app uses its normal sandbox for both routes. A public direct release also needs Developer ID signing and notarization.
+To build the cable-capable Mac variant, set `LIVE_MAC_PROFILE=direct-cable` and `LIVE_SIGN_IDENTITY` when invoking `build-mac.sh`. This produces a hardened, directly distributed Mac host. The default `sandbox` profile offers Wi-Fi and Bluetooth. On the M4, the same inventory probe saw one USB device as an ordinary Mac executable and failed with the shipping App Sandbox entitlements. Both variants still require local Screen Recording approval. The iPad app uses its normal sandbox for all routes. A public direct release also needs Developer ID signing and notarization.
 
 Before a display share exists, open the locally authorized pairing service with `LiveMacCableTransport.startPairing(sessionID:port:)`. The iPad calls `LivePadCableTransport.startDiscovery()`, selects the offered session with `selectCandidate(_:)`, then connects its own authenticated client to the candidate's loopback endpoint. Call `stop()` when setup ends. An offer carries a routing identifier. A pairing service must supply its own endpoint authentication. The live display path uses `LiveListener(cableID:identity:pin:)` and `LiveLink.connect(invitation:onReady:onError:)` for the same operation.
 
 Sidecar provides a reference for drawing against the visible Mac image. Continuity Markup provides a reference for seeing edits on both devices. This build puts a transparent native PencilKit canvas over an aspect-fitted GPU video surface. ScreenCaptureKit and VideoToolbox produce H.264 pictures on the Mac. Independent pictures and bounded, latest-frame delivery let the receiver skip old video while the iPad continues drawing. [Apple’s Sidecar guide](https://support.apple.com/en-us/102597) · [Apple’s Continuity Markup guide](https://support.apple.com/guide/mac-help/mchl9aebdc99/mac) · [PencilKit](https://developer.apple.com/documentation/pencilkit)
 
-The wire format for this signed test carries H.264 frames to the iPad and bounded, normalized drawing snapshots to the Mac. The Mac overlay renders centerlines with color and width. The iPad retains PencilKit’s brush rendering. End-to-end latency and the availability of a cable-only media path need separate measurements.
+The display protocol carries H.264 frames and normalized drawing updates scoped to the approved display and its current session. The Mac renderer draws centerlines and vector shapes. The iPad retains PencilKit’s brush rendering. Physical Pencil-to-overlay latency remains unmeasured.
 
 ## Run the transport checks on a Mac
 
@@ -118,7 +124,7 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
 "$build_dir/LinkLoopback" Experiments/M0/TLS/fixture.cnf --expiry
 ```
 
-The cable fixture uses both production relays and a loopback substitute for the physical USB hop. On the M4 it verified the pinned TLS 1.3 exporter and delivered 1,100,013 synthetic picture bytes and 401,007 returning ink bytes. A separate read-only query to the real Mac service reported one attached USB device. The signed result below records the separate physical iPad run.
+The cable fixture uses both production relays and a loopback substitute for the physical USB hop. On the M4 it verified the pinned TLS 1.3 exporter and delivered 1,100,013 synthetic picture bytes and 401,007 returning ink bytes. A separate read-only query to the real Mac service reported one attached USB device. See the signed USB result below for the separate physical iPad run.
 
 ```sh
 xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
@@ -159,3 +165,19 @@ xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors \
 ## Signed USB result
 
 On December 11, 2026, the signed direct-cable host on the M4 (macOS 26.7.3) and signed A16 app (iPadOS 26.6.1) exchanged the selected display and real Pencil ink. The iPad presented 202 frames at 1440 × 936 before the tester drew. After the Pencil mark, it reported 580 presented frames and one stroke. The Mac reported 15 ink updates and one stroke for the same run. The dedicated cable route connected the USB-multiplexed app port to loopback-only TLS endpoints. The Mac reported neither Wi-Fi nor Ethernet on the authenticated connection. Xcode transferred the initial test invitation separately.
+
+In a second USB run the tester drew a green filled rectangle with the Pencil and saw it on both devices. After approving two displays, the tester switched from the iPad to an empty display and back to the original rectangle. Later tests verified an iPad tap on a Mac button, a Mac-drawn line on the iPad, and saving, renaming, restoring and deleting a named drawing on the iPad.
+
+## Signed Bluetooth result
+
+On the same M4 and A16, the initial radio test returned two committed strokes to the Mac at 512 × 332. The tester reported a soft display and delayed ink. The revised build presented a changing test tile at 1024 × 666 over the authenticated Bluetooth display channel. The cable remained attached for Xcode device diagnostics. Each app counted traffic on its own L2CAP stream.
+
+On December 15, the iPad presented its first received picture at 1024 × 666 on a fresh Bluetooth connection. The renderer can retry a skipped Metal drawable locally while the Mac screen stays still. During a 21-second test with a changing tile on the selected display, the tablet received, decoded and presented all 71 new frames. Twenty sampled Mac-to-iPad picture receipts had a median round trip of 328 ms (269–388 ms). Each round trip starts when the host submits the encoded picture and ends when its receipt returns from the iPad.
+
+In the same Bluetooth session, one physical Pencil stroke appeared in both drawing counts. The iPad measured 482 ms from sending its latest stroke preview to receiving the Mac’s acknowledgment. This single sample measures a round trip through the Mac’s overlay update. The tester erased the stroke, then the session resumed over USB at 1440 × 936 with an empty canvas.
+
+## Switching iPad apps
+
+On December 15, the signed A16 app switched to another app and returned on each transport. The Mac stopped sending pictures while the iPad was away. Both devices authenticated again automatically and the iPad presented a fresh picture. From returning to Annotate Live, verification took 2.7 seconds over USB and 5.7 seconds over Bluetooth, including device-status polling. The canvas was empty for these two runs.
+
+The transport tests separately exercised a nonempty drawing when the iPad switched away. With the production relays and TLS, the Mac received a complete 51,347-byte final drawing over simulated Bluetooth and a 490,027-byte final ink update over simulated USB before accepting the pause. The iPad releases an unresponsive relay after a bounded wait.
