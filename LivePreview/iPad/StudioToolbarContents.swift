@@ -14,6 +14,9 @@ final class StudioToolbarContents: UIStackView {
     private var history: [UIButton] = []
     private var commands: [UIButton] = []
     private weak var inks: StudioInkPalettes?
+    private let selectionMark = UIView()
+    private var markedEdge: LiveToolbarEdge?
+    private var markConstraints: [NSLayoutConstraint] = []
 
     private static let families: [(name: String, tools: [LiveStudioTool])] = [
         ("Rectangles", [.rectangle, .filledRectangle]),
@@ -27,6 +30,11 @@ final class StudioToolbarContents: UIStackView {
         super.init(frame: .zero)
         alignment = .center
         spacing = 2
+        selectionMark.backgroundColor = StudioRailStyle.lime
+        selectionMark.isAccessibilityElement = false
+        selectionMark.isUserInteractionEnabled = false
+        selectionMark.layer.cornerRadius = 1.5
+        selectionMark.translatesAutoresizingMaskIntoConstraints = false
     }
 
     @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
@@ -40,7 +48,8 @@ final class StudioToolbarContents: UIStackView {
             button.accessibilityLabel = item.title
             button.accessibilityIdentifier = "studio." + item.rawValue
             button.accessibilityHint = "Touch and hold or tap twice for tool settings."
-            button.layer.cornerRadius = 10
+            button.layer.cornerRadius = 9
+            button.layer.cornerCurve = .continuous
             button.addAction(UIAction { [weak studio] _ in studio?.select(item) }, for: .touchUpInside)
             buttons[item] = button
         }
@@ -57,7 +66,7 @@ final class StudioToolbarContents: UIStackView {
             guard let self else { return }
             studio.showSettings(.files, from: anchor(for: files))
         }, for: .touchUpInside)
-        more.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+        more.setImage(UIImage(systemName: "ellipsis"), for: .normal)
         more.accessibilityIdentifier = "studio.moreTools"
         more.accessibilityLabel = "More tools and actions"
         more.isPointerInteractionEnabled = true
@@ -66,8 +75,10 @@ final class StudioToolbarContents: UIStackView {
             complete(self?.overflowMenu().children ?? [])
         }])
         for button in Array(buttons.values) + history + commands + [grip, files, more] {
+            button.setPreferredSymbolConfiguration(StudioRailStyle.symbol, forImageIn: .normal)
             Self.sizeTarget(button)
         }
+        grip.tintColor = StudioRailStyle.secondary
         fit()
     }
 
@@ -85,14 +96,40 @@ final class StudioToolbarContents: UIStackView {
         for (tool, button) in buttons {
             let active = tool == item
             button.isSelected = active
-            button.tintColor = active ? .white : .label
-            button.backgroundColor = active ? .systemBlue : .clear
+            button.tintColor = active ? StudioRailStyle.lime : StudioRailStyle.glyph
+            button.backgroundColor = active ? StudioRailStyle.selection : .clear
             button.accessibilityTraits = active ? [.button, .selected] : .button
         }
         fit()
     }
 
     func button(for item: LiveStudioTool) -> UIButton? { buttons[item] }
+
+    private func positionSelectionMark(at edge: LiveToolbarEdge) {
+        guard let button = buttons[studio.tool], selectionMark.superview !== button || markedEdge != edge else { return }
+        NSLayoutConstraint.deactivate(markConstraints)
+        selectionMark.removeFromSuperview()
+        button.addSubview(selectionMark)
+        if edge.horizontal {
+            markConstraints = [
+                selectionMark.widthAnchor.constraint(equalToConstant: 16),
+                selectionMark.heightAnchor.constraint(equalToConstant: 3),
+                selectionMark.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                edge == .top ? selectionMark.topAnchor.constraint(equalTo: button.topAnchor, constant: 2)
+                             : selectionMark.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -2)
+            ]
+        } else {
+            markConstraints = [
+                selectionMark.widthAnchor.constraint(equalToConstant: 3),
+                selectionMark.heightAnchor.constraint(equalToConstant: 16),
+                selectionMark.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                edge == .left ? selectionMark.leftAnchor.constraint(equalTo: button.leftAnchor, constant: 2)
+                              : selectionMark.rightAnchor.constraint(equalTo: button.rightAnchor, constant: -2)
+            ]
+        }
+        markedEdge = edge
+        NSLayoutConstraint.activate(markConstraints)
+    }
 
     func anchor(for source: UIView) -> UIView {
         if source.isDescendant(of: self) || source.window != nil { return source }
@@ -117,6 +154,7 @@ final class StudioToolbarContents: UIStackView {
             visible = compact(slots: slots, inks: inks, settings: settings)
         }
         replaceToolbarItems(with: visible)
+        positionSelectionMark(at: edge)
     }
 
     private func compact(slots: Int, inks: StudioInkPalettes, settings: [UIButton]) -> [UIView] {
