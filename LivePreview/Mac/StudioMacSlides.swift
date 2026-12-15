@@ -15,6 +15,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private var session = SlideSession()
     private var target: (any SlideControllingWindow)?
     private var status: SlideAccess = .awaitingMac
+    private var statusDetail: String?
     private var arming: Task<Void, Never>?
     private var armID: UUID?
     private var watch: Task<Void, Never>?
@@ -124,14 +125,16 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             do { captured = try await capture() }
             catch {
                 guard armID == attempt else { return }
-                disarm(error as? NativeSlideShow.Failure == .authorization ? .automation : .unsupported)
+                if let failure = error as? SlideApprovalFailure { disarm(failure.status, stage: failure.stage) }
+                else { disarm(error as? NativeSlideShow.Failure == .authorization ? .automation : .nativeQuery) }
                 return
             }
             guard armID == attempt, studio.link != nil, studio.host.cursorDisplayEpoch == epoch,
                   self.bounds == display else { return }
             arming = nil
             armID = nil
-            guard let target = captured, target.focused else { disarm(.unsupported); return }
+            guard let target = captured else { disarm(.unsupported); return }
+            guard target.focused else { disarm(.activateWindow, stage: "Focus changed immediately before granting slide control."); return }
             self.target = target
             session.arm(UUID(), epoch: epoch)
             report(.ready)
@@ -163,8 +166,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             guard session.accept(step, epoch: command.epoch, now: ProcessInfo.processInfo.systemUptime) else { return true }
             if let failure = invalidTarget(epoch: command.epoch) { disarm(failure); return true }
             let outcome = target.step(step.direction)
-            if [.focusChanged, .automation, .uncertain, .unsupported].contains(outcome) { disarm(outcome) }
-            else { report(outcome) }
+            if outcome.keepsGrant { report(outcome) } else { disarm(outcome) }
         default: return false
         }
         return true
@@ -186,7 +188,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         return target?.focused == true ? nil : .focusChanged
     }
 
-    private func disarm(_ reason: SlideAccess) {
+    private func disarm(_ reason: SlideAccess, stage: String? = nil) {
         arming?.cancel()
         arming = nil
         armID = nil
@@ -195,10 +197,11 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         watch = nil
         target = nil
         session.disarm()
-        report(reason)
+        report(reason, stage: stage)
     }
 
-    private func report(_ result: SlideAccess) {
+    private func report(_ result: SlideAccess, stage: String? = nil) {
+        if result != status || stage != nil { statusDetail = stage }
         status = result
         approvalButton.isHidden = !requested && session.grant == nil && arming == nil
         approvalButton.isEnabled = studio.link != nil && studio.host.cursorDisplayEpoch != nil && directHost()
@@ -207,14 +210,22 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             approvalButton.title = switch result {
             case .opening: "Opening slideshow · Cancel"
             case .unsupported: "No slideshow on this display · Retry…"
+            case .windowMoved: "Slideshow moved · Choose again…"
+            case .offscreen: "Switch to the slideshow’s Space · Retry…"
+            case .activateWindow: "Bring the audience window forward · Retry…"
+            case .afterConsent: "Return to the slideshow after permission · Retry…"
+            case .nativeInactive: "Resume slideshow playback · Retry…"
+            case .nativeIdentity: "Choose the playing deck…"
+            case .nativeQuery: "Check the presentation app · Retry…"
             case .accessibility: "Allow Accessibility · Retry slide control…"
             case .automation: "Allow Automation · Retry slide control…"
             case .focusChanged: "Slideshow lost focus · Choose again…"
             default: "Allow iPad Slide Control…"
             }
         }
-        approvalButton.toolTip = result.guidance
-        approvalButton.setAccessibilityHelp(result.guidance)
+        let help = statusDetail.map { result.guidance + " " + $0 } ?? result.guidance
+        approvalButton.toolTip = help
+        approvalButton.setAccessibilityHelp(help)
         let reply = SlideAccessReply(status: result, grant: session.grant)
         studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
     }

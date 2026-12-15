@@ -1,11 +1,19 @@
 import AppKit
 import Carbon
 
+/// Only the help text on this Mac includes the stage or numeric system error.
+/// The iPad receives the fixed status, never a window title or automation reply.
+struct SlideApprovalFailure: Error {
+    let status: SlideAccess
+    let stage: String
+    init(_ status: SlideAccess, _ stage: String) { self.status = status; self.stage = stage }
+}
+
 /// Local Apple event commands from the Keynote and PowerPoint scripting dictionaries.
 /// Both the native destination and the document reference are fixed before the iPad receives its grant.
 @MainActor
 final class NativeSlideShow {
-    enum Failure: Error { case authorization, unavailable, uncertain }
+    enum Failure: Error, Equatable { case authorization, unavailable, uncertain, system(Int) }
     enum Player: String { case keynote, powerPoint }
     private let player: Player
     private let pid: pid_t
@@ -35,23 +43,29 @@ final class NativeSlideShow {
         let run = Sender(pid: pid)
         if bundle == "com.microsoft.Powerpoint" {
             let showing = object("pSSw", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
-            guard try run.get("Actv", of: showing).booleanValue else { throw Failure.unavailable }
+            guard try run.get("Actv", of: showing).booleanValue else {
+                throw SlideApprovalFailure(.nativeInactive, "PowerPoint reported its slide show window inactive.")
+            }
             let deck = property("pptP", of: showing)
             let name = try run.string("pnam", of: deck)
             let path = try run.string("fNam", of: deck)
             if let visibleDeck = Self.powerPointDeck(in: windowTitle) {
-                guard Self.sameName(visibleDeck, name) else { throw Failure.unavailable }
+                guard Self.sameName(visibleDeck, name) else {
+                    throw SlideApprovalFailure(.nativeIdentity, "PowerPoint’s playback document and its audience window differ.")
+                }
             } else {
                 let actual = try CGRect(x: run.get("plft", of: showing).doubleValue, y: run.get("ptop", of: showing).doubleValue,
                     width: run.get("pwid", of: showing).doubleValue, height: run.get("hght", of: showing).doubleValue)
                 guard abs(frame.minX - actual.minX) <= 3, abs(frame.minY - actual.minY) <= 3,
-                      abs(frame.width - actual.width) <= 3, abs(frame.height - actual.height) <= 3 else { throw Failure.unavailable }
+                      abs(frame.width - actual.width) <= 3, abs(frame.height - actual.height) <= 3 else {
+                    throw SlideApprovalFailure(.nativeIdentity, "PowerPoint’s playback window and the selected display geometry differ.")
+                }
             }
             let byName = object("pptP", form: formName, key: NSAppleEventDescriptor(string: name))
             return NativeSlideShow(.powerPoint, pid: pid, document: byName, identity: path, name: name)
         }
         guard bundle == "com.apple.Keynote" || bundle == "com.apple.iWork.Keynote",
-              try run.get("Plng").booleanValue else { throw Failure.unavailable }
+              try run.get("Plng").booleanValue else { throw SlideApprovalFailure(.nativeInactive, "Keynote reports no active playback.") }
         let front = object("docu", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
         let id = try run.string("ID  ", of: front)
         return NativeSlideShow(.keynote, pid: pid, document: object("docu", form: formUniqueID,
@@ -133,15 +147,25 @@ final class NativeSlideShow {
     @MainActor private struct Sender {
         let pid: pid_t
         func string(_ name: String, of object: NSAppleEventDescriptor) throws -> String {
-            guard let value = try get(name, of: object).stringValue, !value.isEmpty else { throw Failure.unavailable }
+            guard let value = try get(name, of: object).stringValue, !value.isEmpty else {
+                throw SlideApprovalFailure(.nativeQuery, "The player returned an empty value for property \(name).")
+            }
             return value
         }
 
         func get(_ name: String, of object: NSAppleEventDescriptor = .null()) throws -> NSAppleEventDescriptor {
             let request = event("core", "getd", pid: pid)
             request.setParam(property(name, of: object), forKeyword: AEKeyword(keyDirectObject))
-            guard let value = try send(request).paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { throw Failure.unavailable }
-            return value
+            do {
+                guard let value = try send(request).paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else {
+                    throw SlideApprovalFailure(.nativeQuery, "The player omitted the reply for property \(name).")
+                }
+                return value
+            } catch Failure.system(let code) {
+                throw SlideApprovalFailure(.nativeQuery, "Reading player property \(name) returned OSStatus \(code).")
+            } catch Failure.uncertain {
+                throw SlideApprovalFailure(.nativeQuery, "Reading player property \(name) timed out.")
+            }
         }
 
         func send(_ command: NSAppleEventDescriptor) throws -> NSAppleEventDescriptor {
@@ -156,7 +180,7 @@ final class NativeSlideShow {
                 switch (error as NSError).code {
                 case Int(errAEEventNotPermitted), Int(errAEEventWouldRequireUserConsent): throw Failure.authorization
                 case Int(errAETimeout): throw Failure.uncertain
-                default: throw Failure.unavailable
+                default: throw Failure.system((error as NSError).code)
                 }
             }
         }

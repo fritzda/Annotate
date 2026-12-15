@@ -42,6 +42,9 @@ struct SlideSession {
 
 enum SlideAccess: String, Codable {
     case awaitingMac, opening, ready, stopped, focusChanged, unsupported, accessibility, automation, uncertain, directHost, resumeVideo, controlsHidden, boundary
+    case windowMoved, offscreen, activateWindow, afterConsent, nativeInactive, nativeIdentity, nativeQuery
+
+    var keepsGrant: Bool { self == .ready || self == .controlsHidden || self == .boundary }
 
     var guidance: String {
         switch self {
@@ -51,6 +54,13 @@ enum SlideAccess: String, Codable {
         case .stopped: "Slide control stopped. Choose a slideshow in the Mac sharing window to resume."
         case .focusChanged: "Return to the slideshow on the shared display and allow slide control again on the Mac."
         case .unsupported: "Start a Keynote, PowerPoint or Google Slides slideshow on the shared display, then allow slide control again."
+        case .windowMoved: "The chosen slideshow closed or moved. Choose its audience window again on the shared display."
+        case .offscreen: "Switch the shared Mac display to the Space containing the slideshow, then approve the audience window."
+        case .activateWindow: "Bring the audience slideshow to the front on the shared display, then approve it from Annotate Live’s menu bar icon."
+        case .afterConsent: "Return to the audience slideshow after the Automation prompt and approve it from Annotate Live’s menu bar icon."
+        case .nativeInactive: "The presentation app reports that the slideshow is inactive. Resume playback and choose its audience window."
+        case .nativeIdentity: "The presentation app is playing a different deck. Choose the matching audience window again."
+        case .nativeQuery: "The presentation app could not identify its running show. Close any dialog, resume playback, and choose the slideshow again."
         case .accessibility: "Allow Annotate Live in Mac Accessibility settings, return to the slideshow and allow slide control again."
         case .automation: "Allow Annotate Live to control the presentation app in Mac Privacy & Security → Automation, then approve the slideshow again."
         case .uncertain: "The presentation app did not confirm delivery. Check the slide on the Mac before allowing control again."
@@ -68,7 +78,7 @@ struct SlideAccessReply: Codable {
 
     static func read(_ bytes: Data) -> Self? {
         guard bytes.count <= 128, let reply = try? JSONDecoder().decode(Self.self, from: bytes),
-              (reply.grant != nil) == [.ready, .controlsHidden, .boundary].contains(reply.status) else { return nil }
+              (reply.grant != nil) == reply.status.keepsGrant else { return nil }
         return reply
     }
 }

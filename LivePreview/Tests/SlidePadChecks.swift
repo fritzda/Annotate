@@ -33,7 +33,8 @@ import UIKit
         slides.refresh()
         precondition(!arrows.isHidden && !next.isEnabled && studio.sent.map(\.kind) == ["studio.slideRequest"])
         let guidance = arrows.arrangedSubviews.compactMap { $0 as? UILabel }.first!
-        for status in [SlideAccess.awaitingMac, .opening, .unsupported, .automation] {
+        for status in [SlideAccess.awaitingMac, .opening, .unsupported, .automation, .windowMoved, .offscreen,
+                      .activateWindow, .afterConsent, .nativeInactive, .nativeIdentity, .nativeQuery] {
             let bytes = try JSONEncoder().encode(SlideAccessReply(status: status, grant: nil))
             _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
             precondition(!guidance.isHidden && guidance.text == status.guidance && !next.isEnabled && !previous.isEnabled)

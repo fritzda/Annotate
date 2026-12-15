@@ -27,6 +27,7 @@ import AppKit
         var focused = true
         var offered = true
         var selections = 0
+        var failure: SlideApprovalFailure?
         var actions = [SlideDirection]()
         func step(_ direction: SlideDirection) -> SlideAccess { actions.append(direction); return .ready }
     }
@@ -57,6 +58,7 @@ import AppKit
             requestPermission: { permissionRequests += 1 }, capture: { _ in player }, choices: { _ in
                 player.offered ? [SlideApprovalChoice(title: "PowerPoint · Test deck") {
                     player.selections += 1
+                    if let failure = player.failure { throw failure }
                     return player
                 }] : []
             }, presentChoices: { _, menu in picker = menu })
@@ -98,6 +100,22 @@ import AppKit
         feature.approvalButton.performClick(nil)
         try step(buttonGrant, 2, .next, epoch: epoch)
         precondition(studio.replies.last?.status == .stopped && player.actions.isEmpty)
+        for reason in [SlideAccess.windowMoved, .offscreen, .activateWindow, .afterConsent, .nativeInactive, .nativeIdentity, .nativeQuery] {
+            player.failure = SlideApprovalFailure(reason, "Local stage marker.")
+            feature.approvalButton.performClick(nil)
+            let pick = picker!.items.first!
+            NSApp.sendAction(pick.action!, to: pick.target, from: pick)
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while studio.replies.last?.status == .opening && deadline > Date() {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            }
+            request()
+            guard let reply = studio.replies.last else { preconditionFailure("Missing status") }
+            let wire = try JSONEncoder().encode(reply)
+            precondition(reply.status == reason && reply.grant == nil && feature.approvalButton.toolTip?.contains("Local stage marker.") == true)
+            precondition(!String(decoding: wire, as: UTF8.self).contains("Local stage marker."))
+        }
+        player.failure = nil
         try step(UUID(), 1, .next, epoch: epoch)
         precondition(player.actions.isEmpty && permissionRequests == 0)
         direct = false
