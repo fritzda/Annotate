@@ -50,14 +50,15 @@ struct TrackpadGrant: Codable {
 
 /// A denial can explain the next local action without granting input or accepting remote text.
 enum TrackpadAccessStatus: String, Codable {
-    case off, awaitingApproval, accessibility, directHost, declined
+    case off, awaitingApproval, accessibility, directHost, declined, resumeVideo
 
     var guidance: String {
         switch self {
         case .off: "On your Mac, enable “Allow iPad cursor on this display”"
-        case .awaitingApproval: "Approve cursor control in Annotate Live on your Mac"
+        case .awaitingApproval: "On your Mac, approve cursor control or enable it in Annotate Live"
         case .accessibility: "Allow Annotate Live in your Mac’s Accessibility settings"
         case .directHost: "Open the directly distributed Annotate Live host on your Mac to use the cursor"
+        case .resumeVideo: "Resume live video to control the Mac cursor"
         case .declined: "Cursor stays off. You can enable it in Annotate Live on your Mac."
         }
     }

@@ -4,11 +4,25 @@ import Security
 
 @MainActor
 final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidation {
+    struct Permissions {
+        var trusted: () -> Bool = { AXIsProcessTrusted() }
+        var mayPost: () -> Bool = { CGPreflightPostEventAccess() }
+        var requestTrust: () -> Void = {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
+        var requestPost: () -> Void = { _ = CGRequestPostEventAccess() }
+        var permitted: Bool { trusted() && mayPost() }
+    }
+
+    typealias PresentApproval = @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void
     unowned let studio: LiveStudioMac
+    private let permissions: Permissions
+    private let presentApproval: PresentApproval
     private var session = TrackpadSession()
     private var target: (any TrackpadTarget)?
     private var activeScope: Int?
     private var requestEpoch: UUID?
+    private var declinedEpoch: UUID?
     private var requestSheet: NSAlert?
     private var accessStatus: TrackpadAccessStatus = .off
     private var waitingForPermission = false
@@ -21,8 +35,19 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         return button
     }()
 
-    init(studio: LiveStudioMac) {
+    convenience init(studio: LiveStudioMac) {
+        self.init(studio: studio, permissions: Permissions()) { alert, window, reply in
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.orderFront(nil)
+            alert.beginSheetModal(for: window, completionHandler: reply)
+            NSApp.requestUserAttention(.informationalRequest)
+        }
+    }
+
+    init(studio: LiveStudioMac, permissions: Permissions, presentApproval: @escaping PresentApproval) {
         self.studio = studio
+        self.permissions = permissions
+        self.presentApproval = presentApproval
     }
 
     func menuItems() -> [NSMenuItem] {
@@ -40,7 +65,7 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         else if active { item.title = "Stop iPad Cursor in " + (target?.name ?? "") }
         else { item.title = item.tag == 0 ? "Allow iPad Cursor on Shared Display" : "Allow iPad Cursor in Frontmost Window" }
         item.state = active ? .on : .off
-        return studio.link != nil && studio.host.activeDisplayEpoch != nil
+        return studio.link != nil && studio.host.cursorDisplayEpoch != nil
     }
 
     @objc private func toggleSharedDisplay() { toggleScope(0) }
@@ -50,15 +75,16 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         let ending = activeScope == scope || scope == 0 && waitingForPermission
         dismissRequest()
         disarm()
-        guard !ending, let epoch = studio.host.activeDisplayEpoch, studio.link != nil, displayBounds != nil else { return }
-        guard Self.permitted else {
+        guard !ending, let epoch = studio.host.cursorDisplayEpoch, studio.link != nil, displayBounds != nil else { return }
+        declinedEpoch = nil
+        guard permissions.permitted else {
             if Self.sandboxed {
                 report(.directHost)
                 explain("Use the directly distributed Annotate Live host for Mac cursor control.")
                 return
             }
             report(.accessibility)
-            let accessibilityTrusted = AXIsProcessTrusted()
+            let accessibilityTrusted = permissions.trusted()
             if scope == 0 {
                 // The Mac user just approved this exact display. Keep that choice while Settings opens.
                 waitingForPermission = true
@@ -69,27 +95,24 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                         guard let self, waitingForPermission else { return }
-                        guard studio.host.activeDisplayEpoch == epoch, studio.link != nil, displayBounds != nil else {
+                        guard studio.host.cursorDisplayEpoch == epoch, studio.link != nil, displayBounds != nil else {
                             disarm()
                             return
                         }
-                        if Self.permitted {
+                        if permissions.permitted {
                             waitingForPermission = false
                             arm(0, epoch: epoch)
                             return
                         }
-                        if !requestedPostAccess, AXIsProcessTrusted() {
+                        if !requestedPostAccess, permissions.trusted() {
                             requestedPostAccess = true
-                            _ = CGRequestPostEventAccess()
+                            permissions.requestPost()
                         }
                     }
                 }
             }
-            if !accessibilityTrusted {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            } else {
-                _ = CGRequestPostEventAccess()
-            }
+            if accessibilityTrusted { permissions.requestPost() }
+            else { permissions.requestTrust() }
             if scope != 0 {
                 explain("Allow Annotate Live in System Settings → Privacy & Security → Accessibility, then bring the document forward and choose the window command again.")
             }
@@ -99,7 +122,7 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
     }
 
     private func arm(_ scope: Int, epoch: UUID) {
-        guard studio.host.activeDisplayEpoch == epoch, studio.link != nil, let bounds = displayBounds else { disarm(); return }
+        guard studio.host.cursorDisplayEpoch == epoch, studio.link != nil, let bounds = displayBounds else { disarm(); return }
         let chosen: any TrackpadTarget
         if scope == 0, let screen = studio.host.activeScreen {
             chosen = TrackpadDisplay(name: screen.localizedName, bounds: bounds)
@@ -127,8 +150,8 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 guard let self else { return }
-                let permitted = Self.permitted
-                if !permitted || studio.host.activeDisplayEpoch != epoch || target?.focused != true || displayBounds == nil {
+                let permitted = permissions.permitted
+                if !permitted || studio.host.cursorDisplayEpoch != epoch || target?.focused != true || displayBounds == nil {
                     disarm(status: permitted ? .off : .accessibility)
                     return
                 }
@@ -137,10 +160,14 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
     }
 
     func displayChanged() {
+        let frozen = studio.link != nil && studio.host.activeDisplayEpoch != nil && studio.host.cursorDisplayEpoch == nil
+        if declinedEpoch != studio.host.activeDisplayEpoch { declinedEpoch = nil }
+        let hadSheet = requestSheet != nil
         dismissRequest()
         requestEpoch = nil
-        disarm()
-        displayButton.isEnabled = studio.link != nil && studio.host.activeDisplayEpoch != nil
+        disarm(status: frozen ? .resumeVideo : .off)
+        if hadSheet && frozen { report(.resumeVideo) }
+        displayButton.isEnabled = studio.link != nil && studio.host.cursorDisplayEpoch != nil
     }
 
     func receive(_ command: LiveStudioCommand) -> Bool {
@@ -151,9 +178,9 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         guard command.kind == "studio.trackpad" else { return false }
         guard let payload = command.payload, let input = TrackpadInput.read(payload),
               input.grant == session.grant, let target, studio.link != nil,
-              studio.host.activeDisplayEpoch == command.epoch else { return true }
+              studio.host.cursorDisplayEpoch == command.epoch else { return true }
         let now = ProcessInfo.processInfo.systemUptime
-        let permitted = Self.permitted
+        let permitted = permissions.permitted
         guard !session.dragExpired(at: now), permitted, let bounds = displayBounds, target.focused else {
             disarm(status: permitted ? .off : .accessibility)
             return true
@@ -181,10 +208,12 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
 
     private func requestControl(for epoch: UUID) {
         guard studio.host.activeDisplayEpoch == epoch, studio.link != nil, let screen = studio.host.activeScreen else { return }
+        guard studio.host.cursorDisplayEpoch == epoch else { report(.resumeVideo); return }
         if let id = session.grant, let target {
             sendGrant(id, name: target.name)
             return
         }
+        if declinedEpoch == epoch { report(.declined); return }
         guard !waitingForPermission, requestEpoch != epoch else { report(accessStatus); return }
         if Self.sandboxed { report(.directHost); return }
         guard let window = displayButton.window, window.attachedSheet == nil else { report(.off); return }
@@ -199,16 +228,16 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         requestEpoch = epoch
         requestSheet = alert
         report(.awaitingApproval)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.orderFront(nil)
-        alert.beginSheetModal(for: window) { [weak self, weak alert] response in
-            guard let self, let alert, requestSheet === alert, studio.host.activeDisplayEpoch == epoch,
+        presentApproval(alert, window) { [weak self, weak alert] response in
+            guard let self, let alert, requestSheet === alert, studio.host.cursorDisplayEpoch == epoch,
                   studio.link != nil else { return }
             requestSheet = nil
             if response == .alertSecondButtonReturn { toggleScope(0) }
-            else { report(.declined) }
+            else {
+                declinedEpoch = epoch
+                report(.declined)
+            }
         }
-        NSApp.requestUserAttention(.informationalRequest)
     }
 
     private func dismissRequest() {
@@ -230,8 +259,6 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         return SecTaskCopyValueForEntitlement(task, "com.apple.security.app-sandbox" as CFString, nil) as? Bool == true
     }
-
-    private static var permitted: Bool { AXIsProcessTrusted() && CGPreflightPostEventAccess() }
 
     private var displayBounds: CGRect? {
         guard let screen = studio.host.activeScreen, let display = HostDisplayGrant.screenID(screen) else { return nil }

@@ -21,6 +21,13 @@ struct LiveVideoPlayback {
     private(set) var phase: Phase = .unavailable
 
     var mayDecode: Bool { phase == .unavailable || phase == .live || phase == .waitingForFreshFrame }
+    var cursorVideoStatus: String? {
+        switch phase {
+        case .freezing, .frozen: "Resume live video to control the Mac cursor"
+        case .resuming, .waitingForFreshFrame: "Waiting for a fresh Mac picture to control the cursor"
+        case .unavailable, .live: nil
+        }
+    }
     var wantsFrozen: Bool { phase == .freezing || phase == .frozen }
 
     /// Drop the previous epoch's picture but carry the user's freeze request into the new acknowledgement.
