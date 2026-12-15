@@ -425,9 +425,11 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func scopePairing(to choice: HostConnectionRoute) {
-        pairing.useRoutes(wifi: choice == .automatic || choice == .local || choice == .nearby,
-                          cable: (choice == .automatic || choice == .cable) && LiveMacCableTransport.isAvailable,
-                          bluetooth: choice == .automatic || choice == .bluetooth)
+        let healthy = choice == .automatic && link?.isOpen == true ? activeRoute?.media : nil
+        let wifi = choice == .local || choice == .nearby || (choice == .automatic && LiveSetupLane.wifi.shouldDiscover(whileHealthy: healthy))
+        let bluetooth = choice == .bluetooth || (choice == .automatic && LiveSetupLane.bluetooth.shouldDiscover(whileHealthy: healthy))
+        pairing.useRoutes(wifi: wifi, cable: (choice == .automatic || choice == .cable) && LiveMacCableTransport.isAvailable,
+                          bluetooth: bluetooth)
     }
 
     private func sendRoutePolicy() {
@@ -704,6 +706,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let generation = UUID()
         peerGeneration = generation
         link = peer
+        if automatic { scopePairing(to: .automatic) }
         frameRoundTripMs = nil
         pendingOffer = nil
         if peer.usesBluetooth {
@@ -865,6 +868,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             routeAfterDrain = nil
             if adopt() { return }
         }
+        if automatic { scopePairing(to: .automatic) }
         let canResume = listener?.beginResumeWindow() == true
         guard current == id else { return }
         guard canResume || routeCandidate != nil || (automatic && pairing.peer != nil) else { finish("The iPad disconnected. Start sharing again to reconnect."); return }
@@ -942,6 +946,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         identity = nil
         pendingOffer = nil
         activeRoute = nil
+        if automatic { scopePairing(to: .automatic) }
         listeningAddress = nil
         wifiAddress = nil
         allowSwitching.state = .off

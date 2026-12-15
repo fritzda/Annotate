@@ -43,12 +43,12 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     func discover() throws {
         foregroundDiscovery = true
         try start()
-        scanIfNeeded()
+        updateScan()
     }
 
     func endDiscovery() {
         foregroundDiscovery = false
-        if requests.isEmpty { stop() }
+        if requests.isEmpty { stop() } else { updateScan() }
     }
 
     private func start() throws {
@@ -95,9 +95,13 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         }
     }
 
-    private func scanIfNeeded() {
-        guard let central, central.state == .poweredOn, !central.isScanning,
-              foregroundDiscovery || requests.values.contains(where: { $0.complete != nil }) else { return }
+    private func updateScan() {
+        guard let central, central.state == .poweredOn else { return }
+        guard foregroundDiscovery || requests.values.contains(where: { $0.complete != nil }) else {
+            if central.isScanning { central.stopScan() }
+            return
+        }
+        guard !central.isScanning else { return }
         onProgress?("Scanning for the Mac")
         central.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
     }
@@ -120,7 +124,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
             if lane == .control { self?.onProgress?(message) }
             self?.fail(lane, lease: lease, ProbeFailure(message))
         }
-        scanIfNeeded()
+        updateScan()
         openRequested()
     }
 
@@ -139,7 +143,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         request.bridge?.stop()
         if let channel = request.channel { channel.inputStream.close(); channel.outputStream.close() }
         request.complete?(.failure(CancellationError()))
-        if !foregroundDiscovery, requests.isEmpty { stop() } else { openRequested() }
+        if !foregroundDiscovery, requests.isEmpty { stop() } else { updateScan(); openRequested() }
     }
 
     private func fail(_ lane: LiveBluetoothLane, lease: UUID, _ error: Error) {
@@ -209,7 +213,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         guard manager === central else { return }
         switch manager.state {
         case .poweredOn:
-            scanIfNeeded()
+            updateScan()
         case .unauthorized, .poweredOff, .unsupported:
             let message = manager.state == .unauthorized ? "Allow Bluetooth for Annotate in Settings." :
                 (manager.state == .poweredOff ? "Bluetooth is off on the iPad." : "Bluetooth LE is unavailable on this iPad.")
@@ -257,7 +261,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         devices[peripheral.identifier] = nil
         if central === manager, manager.state == .poweredOn {
             manager.stopScan()
-            scanIfNeeded()
+            updateScan()
         }
     }
 
@@ -327,6 +331,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         let callback = request.complete
         requests[lane]?.complete = nil
         requests[lane]?.channel = channel
+        updateScan()
         requests[lane]?.timer?.cancel()
         requests[lane]?.timer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }

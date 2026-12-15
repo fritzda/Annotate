@@ -26,7 +26,7 @@ final class LiveMacPairing: NSObject {
     private var directListeners = [LiveSetupLane: NWListener]()
     private var wifiUnavailable = false
     private var bluetoothNotice: String?
-    private var sockets = [UUID: NWConnection]()
+    private var sockets = [UUID: (connection: NWConnection, lane: LiveSetupLane)]()
     private var enrollID: UUID?
     private var approval: CheckedContinuation<Bool, Never>?
     private var attempts = LivePairAttempts()
@@ -95,7 +95,14 @@ final class LiveMacPairing: NSObject {
         cableSelected = cable
         bluetoothSelected = bluetooth
         if !bluetooth { bluetoothNotice = nil }
-        closeConnections()
+        let kept = LiveSetupLane.allCases.filter { lane in
+            switch lane {
+            case .wifi: wifi
+            case .cable: cable
+            case .bluetooth: bluetooth
+            }
+        }
+        closeConnections(keeping: Set(kept))
         updateListeners()
     }
 
@@ -294,11 +301,15 @@ final class LiveMacPairing: NSObject {
         enrollment.close()
     }
 
-    private func closeConnections() {
-        enrollID = nil
-        completeApproval(false)
-        for connection in sockets.values { connection.cancel() }
-        sockets.removeAll()
+    private func closeConnections(keeping allowed: Set<LiveSetupLane> = []) {
+        for (id, socket) in sockets where !allowed.contains(socket.lane) {
+            if enrollID == id {
+                enrollID = nil
+                completeApproval(false)
+            }
+            sockets[id] = nil
+            socket.connection.cancel()
+        }
     }
 
     @objc private func forgetButton() {
@@ -337,7 +348,7 @@ final class LiveMacPairing: NSObject {
             connection.cancel(); return
         }
         let id = UUID()
-        sockets[id] = connection
+        sockets[id] = (connection, lane)
         LiveCableIO.start(connection)
         Task { [weak self] in
             guard let self else { connection.cancel(); return }
@@ -402,7 +413,7 @@ final class LiveMacPairing: NSObject {
     private func timeout(_ id: UUID, seconds: Int) -> Task<Void, Never> {
         Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            self?.sockets[id]?.cancel()
+            self?.sockets[id]?.connection.cancel()
             if self?.enrollID == id { self?.cancelButton() }
         }
     }

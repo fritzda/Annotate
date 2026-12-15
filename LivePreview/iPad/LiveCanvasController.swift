@@ -419,6 +419,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             resumeTimeout = nil
         }
         report?.record.authenticated = !inBackground
+        pairing.refreshDiscovery()
         if invitation.usesBluetooth {
             report?.record.bluetoothStage = "Connected over Bluetooth"
             connection.onRadioReceipt = { [weak self] duration in
@@ -510,6 +511,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         guard let connection = link, let id = sessionID else { return }
         sessionID = nil
         link = nil
+        pairing.refreshDiscovery()
         awaitingPauseTicket = false
         closingPause = id
         connection.onClose = nil
@@ -610,6 +612,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         link?.onResumeInvitation = nil
         link?.end(.stop)
         link = nil
+        pairing.refreshDiscovery()
         challenge?.cancel()
         challenge = nil
         endBackgroundWork()
@@ -792,6 +795,7 @@ private extension LiveCanvasController {
         updateControls()
         sessionID = nil
         link = nil
+        pairing.refreshDiscovery()
         resumeIfReady()
     }
 }

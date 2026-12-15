@@ -82,9 +82,13 @@ private enum DirectPairingChecks {
         LiveCableIO.start(legacy)
         defer { legacy.cancel() }
         let welcome = try await LivePairProtocol.greeting(on: legacy)
+        // Simulate installing a healthy cable route while a same-lane setup reply is in flight.
+        host.useRoutes(wifi: false, cable: true, bluetooth: false)
         _ = try await LivePairProtocol.request(on: legacy, peer: remote, greeting: welcome,
                                               request: LivePairRequest(askToShare: false, stoppedRun: nil))
         guard ingress == .cable else { throw ProbeFailure("A legacy authenticated USB request lost its actual setup route.") }
+        host.useRoutes(wifi: true, cable: true, bluetooth: false)
+        try await wait { wireless?.state == .ready && LiveMacCableTransport.port == port }
         let pairedInstance = host.instance
         host.useRoutes(wifi: false, cable: true, bluetooth: false)
         host.start()
@@ -104,7 +108,7 @@ private enum DirectPairingChecks {
         guard LiveMacCableTransport.port == nil, button("Cancel", in: host.controls) == nil else {
             throw ProbeFailure("Closing the pairing window must stop advertising the unpaired Mac.")
         }
-        print("PASS dormant unpaired host, locally opened code comparison and approval, direct setup through Bonjour denial, authenticated legacy USB ingress, USB-only route, forget and cancel cleanup")
+        print("PASS dormant unpaired host, locally opened code comparison and approval, direct setup through Bonjour denial, authenticated USB request survived scope change, Wi-Fi reopened after loss, USB-only route, forget and cancel cleanup")
     }
 
     static func field(_ id: String, in stack: NSStackView) -> NSTextField? {
