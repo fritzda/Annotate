@@ -161,6 +161,19 @@ private final class StreamCheck {
             Self.fail("An obsolete Bluetooth frame or ink preview was queued: \(pictures), \(commits)")
         }
         print("PASS slow radio kept the first and newest picture, and delivered the ink commit before stale previews")
+        let priorReceipts = host.radioReceiptCount
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var arrived = false
+            pad.onMessage = { type, bytes in
+                guard type == 1, bytes == Data([32]) else { Self.fail("Wrong picture before capture resumed.") }
+                arrived = true
+            }
+            host.sendPicture(Data([32])) {
+                guard arrived, host.radioReceiptCount > priorReceipts else { Self.fail("Capture resumed before the picture receipt.") }
+                done.resume()
+            }
+        }
+        print("PASS encoder capacity returned after the Bluetooth picture receipt")
     }
 
     private func checkEnd(_ trial: EndTrial, mac: LiveLink, pad: LiveLink, listener: LiveListener) async throws {

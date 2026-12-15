@@ -70,8 +70,9 @@ enum LiveCapturePhase: String, Sendable {
 final class LiveDisplayCapture {
     private var ticket: UUID?
     private var active: (stream: SCStream, output: CaptureOutput)?
+    private var scope: CaptureScope?
 
-    func start(displayID: CGDirectDisplayID, bluetooth: Bool = false, onFrame: @escaping @Sendable (Data) -> Void,
+    func start(displayID: CGDirectDisplayID, bluetooth: Bool = false, onFrame: @escaping CaptureDelivery,
                onFailure: @escaping @Sendable (String) -> Void,
                onPhase: (@Sendable (LiveCapturePhase) -> Void)? = nil) async throws {
         guard ticket == nil, active == nil else { throw CaptureFailure("A display preview is already starting or running.") }
@@ -98,6 +99,7 @@ final class LiveDisplayCapture {
                 annotatePIDs: Set(excluded.filter { $0.bundleIdentifier != ownID }.map(\.processID))
             )
             if let reason = scope.failure() { throw CaptureFailure(reason) }
+            self.scope = scope
             let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
             if #available(macOS 15.2, *), filter.includedDisplays.map(\.displayID) != [displayID] {
                 throw CaptureFailure("ScreenCaptureKit selected a different display.")
@@ -120,7 +122,7 @@ final class LiveDisplayCapture {
             configuration.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
             configuration.showsCursor = true
             configuration.capturesAudio = false
-            let output = CaptureOutput(scope: scope, width: width, height: height, bluetooth: bluetooth,
+            let output = CaptureOutput(checkGrant: { scope.failure() }, width: width, height: height, bluetooth: bluetooth,
                                        onFrame: onFrame, onPhase: onPhase) { [weak self] reason in
                 Task { @MainActor in
                     guard let self, self.ticket == request else { return }
@@ -158,6 +160,26 @@ final class LiveDisplayCapture {
         self.active = nil
         try? await active.stream.stopCapture()
         await active.output.finish()
+    }
+
+    /// Only the original grant's checks survive a freeze. No stream, surface or codec is needed.
+    func watchFrozenGrant(onFailure: @escaping @MainActor @Sendable (String) -> Void) throws -> Task<Void, Never> {
+        guard let scope else { throw CaptureFailure("The capture grant is no longer available.") }
+        return try Self.watchGrant({ scope.failure() }, onFailure: onFailure)
+    }
+
+    static func watchGrant(_ check: @escaping @Sendable () -> String?,
+                           onFailure: @escaping @MainActor @Sendable (String) -> Void) throws -> Task<Void, Never> {
+        if let reason = check() { throw CaptureFailure(reason) }
+        return Task.detached(priority: .utility) {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                if let reason = check() {
+                    await MainActor.run { if !Task.isCancelled { onFailure(reason) } }
+                    return
+                }
+            }
+        }
     }
 
     private func ensureCurrent(_ request: UUID) throws {
@@ -207,15 +229,17 @@ private extension CaptureFrame {
     }
 }
 
-private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+typealias CaptureDelivery = @Sendable (Data, @escaping @Sendable () -> Void) -> Void
+
+final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "Annotate.LivePreview.capture", qos: .userInitiated)
     private let codecQueue = DispatchQueue(label: "Annotate.LivePreview.encode", qos: .userInitiated)
     private let enabled = OSAllocatedUnfairLock(initialState: true)
-    private let scope: CaptureScope
+    private let checkGrant: @Sendable () -> String?
     private let width: Int
     private let height: Int
     private let bluetooth: Bool
-    private let onFrame: @Sendable (Data) -> Void
+    private let onFrame: CaptureDelivery
     private let onPhase: (@Sendable (LiveCapturePhase) -> Void)?
     private let onFailure: @Sendable (String) -> Void
     // Only codecQueue uses the encoder. All other mutable fields belong to queue.
@@ -225,10 +249,10 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var watchdog: DispatchSourceTimer?
     private var phase: LiveCapturePhase?
 
-    init(scope: CaptureScope, width: Int, height: Int, bluetooth: Bool, onFrame: @escaping @Sendable (Data) -> Void,
+    init(checkGrant: @escaping @Sendable () -> String?, width: Int, height: Int, bluetooth: Bool, onFrame: @escaping CaptureDelivery,
          onPhase: (@Sendable (LiveCapturePhase) -> Void)?,
          onFailure: @escaping @Sendable (String) -> Void) {
-        self.scope = scope
+        self.checkGrant = checkGrant
         self.width = width
         self.height = height
         self.bluetooth = bluetooth
@@ -286,15 +310,21 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @
             // ScreenCaptureKit can deliver the first image before startCapture() resumes.
             report(.streamStarted, after: .contentIdentified)
             report(.firstUsableSample, after: .streamStarted)
-            if encoding { pending = frame } else { submit(frame) }
+            offer(frame)
         } catch {
             fail(error.localizedDescription)
         }
     }
 
+    func offer(_ frame: CaptureFrame) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard enabled.withLock({ $0 }) else { return }
+        if encoding { pending = frame } else { submit(frame) }
+    }
+
     private func canPublish() -> Bool {
         guard enabled.withLock({ $0 }) else { return false }
-        if let reason = scope.failure() {
+        if let reason = checkGrant() {
             fail(reason)
             return false
         }
@@ -303,31 +333,38 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     private func submit(_ frame: CaptureFrame) {
         encoding = true
-        codecQueue.async {
+        codecQueue.async { [self] in
             guard self.enabled.withLock({ $0 }) else { return }
             do {
                 let encoder = try self.encoder ?? CaptureEncoder(width: self.width, height: self.height, bluetooth: self.bluetooth)
                 self.encoder = encoder
                 let bytes = try encoder.encode(frame)
                 self.queue.async {
-                    self.encoding = false
-                    if bytes != nil, self.enabled.withLock({ $0 }) {
-                        self.report(.frameEncoded, after: .firstUsableSample)
-                    }
+                    guard let bytes else { self.advance(); return }
                     guard self.canPublish() else { return }
-                    if let bytes {
-                        // Linearize a handoff to the sender with Stop and failure callbacks.
-                        self.enabled.withLock { if $0 { self.onFrame(bytes) } }
-                    }
-                    if let next = self.pending {
-                        self.pending = nil
-                        self.submit(next)
+                    self.report(.frameEncoded, after: .firstUsableSample)
+                    // Keep only the newest raw sample while the network write (or Bluetooth
+                    // receipt) is outstanding. A replaced sample never enters VideoToolbox.
+                    self.enabled.withLock { active in
+                        if active {
+                            self.onFrame(bytes) { [weak output = self] in
+                                guard let output else { return }
+                                output.queue.async { output.advance() }
+                            }
+                        }
                     }
                 }
             } catch {
                 self.fail(error.localizedDescription)
             }
         }
+    }
+
+    private func advance() {
+        encoding = false
+        guard enabled.withLock({ $0 }), let next = pending else { return }
+        pending = nil
+        submit(next)
     }
 
     private func fail(_ reason: String) {

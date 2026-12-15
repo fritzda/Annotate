@@ -11,6 +11,7 @@ private final class LinkLoopback {
     private var mac: LiveLink?
     private var tablet: LiveLink?
     private var pictures = [Data]()
+    private var pictureDrained = false
     private var ink = [Data]()
     private let firstPicture = Data(repeating: 0x78, count: 2 * 1024 * 1024 + 16)
     private let lastPicture = Data([0x11, 0x22, 0x33])
@@ -109,14 +110,17 @@ private final class LinkLoopback {
         // All three sends happen on the same queue turn. Only first and last may arrive.
         mac.sendLatest(type: 1, data: firstPicture)
         mac.sendLatest(type: 1, data: Data([0xff]))
-        mac.sendLatest(type: 1, data: lastPicture)
+        mac.sendPicture(lastPicture) { [self] in
+            pictureDrained = true
+            checkDelivery()
+        }
         tablet.sendLatest(type: 2, data: firstInk)
         tablet.sendLatest(type: 2, data: Data([0xff]))
         tablet.sendLatest(type: 2, data: lastInk)
     }
 
     private func checkDelivery() {
-        guard pictures.count >= 2, ink.count >= 2 else { return }
+        guard pictureDrained, pictures.count >= 2, ink.count >= 2 else { return }
         guard pictures == [firstPicture, lastPicture], ink == [firstInk, lastInk] else {
             fail("Payload integrity or latest-message replacement failed")
         }
