@@ -18,10 +18,13 @@ private struct HostReport: Codable {
     let bluetoothChannels: String?
 }
 
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
 private struct TabletInvitation: Encodable {
     let runID: String
     let invitation: String
 }
+
+#endif
 
 private enum HostConnectionRoute: Int, CaseIterable {
     case local, nearby, cable, bluetooth, automatic
@@ -80,6 +83,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var screens = [HostDisplayGrant]()
     private var current: UUID?
+    private var sharePeer: LiveSharePeer?
     private var lastRun: UUID?
     private var documents = HostDisplaySession()
     private var macAdditions = MacInkAdditions()
@@ -97,9 +101,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var candidateRoute: HostConnectionRoute?
     private var proposal: UUID?
     private var failedRoutes = LiveRouteFailures()
-    private var offerDeadline: ContinuousClock.Instant?
+    private var pendingOffer: LivePendingRouteOffer?
     private var automatic: Bool { route.indexOfSelectedItem == HostConnectionRoute.automatic.rawValue }
-    private var routeAfterDrain: (() -> Void)?
+    private var routeAfterDrain: (() -> Bool)?
     private var candidateTimeout: Task<Void, Never>?
     private var pathMonitor: NWPathMonitor?
     private var listeningAddress: IPv4Address?
@@ -237,7 +241,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func pairingAvailable(_ notification: Notification) { pairing.start() }
     func applicationWillTerminate(_ notification: Notification) { pairing.stop(); finish("Annotate Live quit.") }
-    func windowWillClose(_ notification: Notification) { finish("Sharing stopped on the Mac.") }
+    func windowWillClose(_ notification: Notification) {
+        pairing.closeEnrollmentWindow()
+        finish("Sharing stopped on the Mac.")
+    }
 
     private func listDisplays() {
         let previous = selectedMacDisplay
@@ -358,6 +365,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggle() {
         if current != nil { stopButton(); return }
+        guard LiveSharePeer(pairing.peer) != nil else {
+            text.stringValue = "Pair an iPad before sharing a display."
+            return
+        }
         if !CGPreflightScreenCaptureAccess() {
             _ = CGRequestScreenCaptureAccess()
             text.stringValue = "Allow Screen Recording for Annotate Live, then reopen this window."
@@ -368,6 +379,11 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func start(_ id: UUID) {
         guard current == nil else { return }
+        guard let grant = LiveSharePeer(pairing.peer) else {
+            text.stringValue = "Pair an iPad before sharing a display."
+            return
+        }
+        sharePeer = grant
         current = id
         lastRun = id
         frames = 0; updates = 0; strokes = 0
@@ -379,8 +395,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard CGPreflightScreenCaptureAccess() else { throw ProbeFailure("Screen Recording access is required.") }
             guard let selection = selectedMacDisplay, selection.authorizedScreen() != nil
             else { throw ProbeFailure("Choose an active, independently addressable display.") }
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
+            try LiveHostCache.prepare(directory)
             let lock = open(directory.appendingPathComponent("session.lock").path, O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_RDWR, 0o600)
             guard lock >= 0 else { throw ProbeFailure("The local session could not be created.") }
             guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
@@ -388,6 +403,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 throw ProbeFailure("Another Annotate Live window is already sharing. Stop that session first.")
             }
             lease = lock
+            guard fchmod(lock, 0o600) == 0 else { throw ProbeFailure("The local session could not be protected.") }
             try? FileManager.default.removeItem(at: invitationURL)
             var resource = URLResourceValues()
             resource.isExcludedFromBackup = true
@@ -424,6 +440,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scopePairing(to: choice)
         guard let id = current else { return }
         sendRoutePolicy()
+        pendingOffer = nil
         if routeCandidate != nil { cancelRouteCandidate() }
         if choice == .automatic || (activeRoute == choice && state != "paused") { return }
         do { try openRoute(choice, address: nil, replacing: link != nil || state == "paused", id: id) }
@@ -488,12 +505,13 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             old?.stop()
             try? FileManager.default.removeItem(at: invitationURL)
             activeRoute = choice
-            offerDeadline = automatic ? .now.advanced(by: .seconds(12)) : nil
+            pendingOffer = automatic ? choice.media.map { LivePendingRouteOffer(run: id, path: $0, issued: false) } : nil
             listeningAddress = boundAddress
         }
+        server.requiresRememberedRequest = sharePeer?.isRemembered == true && !(replacing && link != nil)
         server.allowsRememberedReturn = { [weak self, weak server] in
             guard let self, let server, current == id, listener === server || routeCandidate === server else { return false }
-            return pairing.peer != nil && activeScreen != nil
+            return sharePeer?.isRemembered == true && sharePeer?.permits(pairing.peer) == true && activeScreen != nil
         }
         server.onDiagnostic = { [weak self, weak server] event in
             guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
@@ -501,16 +519,20 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             writeReport(force: true)
         }
         server.start(onInvitation: { [weak self, weak server] invitation in
-            guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
+            guard let self, let server, current == id, sharePeer?.permits(pairing.peer) == true,
+                  listener === server || routeCandidate === server else { return }
             do {
                 if routeCandidate === server, let link {
                     let bytes = try LiveRouteHandoff.encode(invitation, proposal: self.proposal)
                     text.stringValue = "Checking \(choice.title) while sharing continues…"
                     link.sendControl(bytes)
                 } else {
-                    let bytes = try JSONEncoder().encode(TabletInvitation(runID: id.uuidString, invitation: invitation.text))
-                    try bytes.write(to: invitationURL, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: invitationURL.path)
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+                    if LiveDevelopmentInvitations.enabled, sharePeer?.isRemembered == false {
+                        let bytes = try JSONEncoder().encode(TabletInvitation(runID: id.uuidString, invitation: invitation.text))
+                        try LiveHostCache.write(bytes, to: invitationURL)
+                    }
+#endif
                     text.stringValue = "Waiting for the iPad on \(choice.title)."
                 }
             } catch {
@@ -523,9 +545,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             let adopt = { [weak self, weak server] in
-                guard let self, let server, current == id, listener === server || routeCandidate === server else {
+                guard let self, let server, peer.isOpen, current == id, listener === server || routeCandidate === server else {
                     peer.stop()
-                    return
+                    return false
                 }
                 if routeCandidate === server {
                     let old = listener
@@ -547,17 +569,26 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 displays.isEnabled = true
                 try? FileManager.default.removeItem(at: invitationURL)
                 connected(peer, id: id)
+                return true
             }
             // TCP ordering only covers one connection. Let the old link deliver its
             // last committed drawing and pause before installing a newly proven peer.
             if routeCandidate === server, link != nil {
                 route.isEnabled = false
                 routeAfterDrain = adopt
-            } else { adopt() }
+                peer.monitorRouteCandidate(onStop: { [weak self, weak server] in
+                    guard let self, let server, current == id, routeCandidate === server else { return }
+                    finish("Sharing stopped on the iPad.")
+                }, onWithdrawn: { [weak self, weak server] in
+                    guard let self, let server, current == id, routeCandidate === server else { return }
+                    routeFailed("The new route closed. Sharing continues on the current connection.")
+                })
+            } else { _ = adopt() }
         }, onError: { [weak self, weak server] reason in
             guard let self, let server, current == id else { return }
             if routeCandidate === server { routeFailed(reason) }
             else if listener === server, routeCandidate == nil {
+                pendingOffer = nil
                 if automatic, let media = choice.media, activeScreen != nil {
                     failedRoutes.record(media, run: id)
                     if link == nil { setState("paused", "Looking for another route to your paired iPad…") }
@@ -576,28 +607,38 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return .waiting
         }
-        guard request.stoppedRun != id, activeScreen != nil,
+        guard sharePeer?.isRemembered == true, sharePeer?.permits(pairing.peer) == true,
+              request.stoppedRun != id, activeScreen != nil,
               request.routeHint?.session.map({ $0 == id }) ?? true else { return .waiting }
         if automatic {
-            let hint = request.routeHint ?? LivePairRouteHint(lane: .wifi, session: nil, failedRun: nil, failed: [])
-            if link == nil, listener?.isPreparingOffer == true, let deadline = offerDeadline, deadline <= .now,
-               let stalled = activeRoute?.media {
-                failedRoutes.record(stalled, run: id)
+            guard let hint = request.routeHint else { return .waiting }
+            if link == nil, let pendingOffer, pendingOffer.run == id,
+               pendingOffer.reportedFailed(by: hint) || (listener?.isPreparingOffer == true && pendingOffer.deadline <= .now) {
+                failedRoutes.record(pendingOffer.path, run: id)
                 listener?.stop()
-                offerDeadline = nil
+                self.pendingOffer = nil
             }
             let unavailable = LivePairOffer(runID: id, invitation: nil, automatic: true, unavailableLane: hint.lane)
             let suppressed = request.askToShare ? [] : failedRoutes.suppressed(for: id)
             let routes = hint.choices(for: id, suppressed: suppressed, cableAvailable: LiveMacCableTransport.isAvailable)
-            guard !routes.isEmpty else { return unavailable }
+            guard let preferred = routes.first else { return unavailable }
             if link != nil {
                 guard hint.session == id, routeCandidate == nil, let current = activeRoute?.media,
-                      let better = routes.first, better.priority < current.priority else { return .waiting }
-                do { try openRoute(HostConnectionRoute(better), address: nil, replacing: true, id: id) }
-                catch { failedRoutes.record(better, run: id) }
+                      preferred.priority < current.priority else { return .waiting }
+                do { try openRoute(HostConnectionRoute(preferred), address: nil, replacing: true, id: id) }
+                catch { failedRoutes.record(preferred, run: id) }
                 return .waiting
             }
             if routeCandidate == nil {
+                if let pendingOffer {
+                    switch pendingOffer.decision(for: preferred, in: id) {
+                    case .wait: return .waiting
+                    case .reuse:
+                        guard let offer = listener?.reusableOfferForRememberedPeer() else { return .waiting }
+                        return LivePairOffer(runID: id, invitation: offer.text, automatic: true)
+                    case .proceed: break
+                    }
+                }
                 for media in routes {
                     let choice = HostConnectionRoute(media)
                     if activeRoute == choice, let listener, !listener.hasStopped {
@@ -615,6 +656,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard link == nil else { return .waiting }
         if let offer = (routeCandidate ?? listener)?.invitationForRememberedPeer() {
+            if automatic, routeCandidate == nil {
+                pendingOffer = LivePendingRouteOffer(run: id, path: LiveMediaRoute(offer), issued: true)
+            }
             return LivePairOffer(runID: id, invitation: offer.text, automatic: automatic)
         }
         if state == "paused", routeCandidate == nil, activeRoute == .local, listener?.hasStopped == true {
@@ -648,7 +692,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func connected(_ peer: LiveLink, id: UUID) {
-        guard current == id, link == nil else { peer.stop(); return }
+        guard current == id, link == nil, sharePeer?.permits(pairing.peer) == true else { peer.stop(); return }
         guard HostDisplayGrant.canShare else {
             peer.stop()
             finish("Screen sharing permission or the Mac session changed.")
@@ -661,6 +705,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         peerGeneration = generation
         link = peer
         frameRoundTripMs = nil
+        pendingOffer = nil
         if peer.usesBluetooth {
             peer.onRadioReceipt = { [weak self] duration in
                 guard let self, peerGeneration == generation else { return }
@@ -818,8 +863,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if let adopt = routeAfterDrain {
             routeAfterDrain = nil
-            adopt()
-            return
+            if adopt() { return }
         }
         let canResume = listener?.beginResumeWindow() == true
         guard current == id else { return }
@@ -881,6 +925,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func finish(_ message: String, failed: Bool = false) {
         guard current != nil else { return }
         current = nil
+        sharePeer = nil
         if lease >= 0 { try? FileManager.default.removeItem(at: invitationURL) }
         pausedDisplayWatch?.cancel()
         pausedDisplayWatch = nil
@@ -895,6 +940,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         listener?.stop()
         listener = nil
         identity = nil
+        pendingOffer = nil
         activeRoute = nil
         listeningAddress = nil
         wifiAddress = nil
@@ -918,7 +964,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 bluetoothLastFrameRoundTripMs: activeRoute == .bluetooth ? frameRoundTripMs : nil,
                                 bluetoothChannels: LiveMacBluetoothTransport.shared.channelSummary)
         if let data = try? JSONEncoder().encode(status) {
-            try? data.write(to: directory.appendingPathComponent("status.json"), options: .atomic)
+            try? LiveHostCache.write(data, to: directory.appendingPathComponent("status.json"))
         }
     }
 }

@@ -215,6 +215,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     @objc private func obscure() {
         guard !obscured else { return }
+        routeCandidate.cancel()
         obscured = true
         surface.isHidden = true
         picker.setVisible(false, forFirstResponder: surface.canvas)
@@ -320,6 +321,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private func connectIfInvited(manual: Bool = false) {
         guard authorization == nil, view.window != nil, !inBackground,
               UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .background else { return }
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
         do {
             guard let envelope = try LivePadInvitation.take() else {
                 if manual { pairing.choose() }
@@ -334,6 +336,9 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             authorization = LivePadResume(invitation)
             connect(invitation, resuming: false)
         } catch { statusLabel.text = "Couldn’t read the Mac invitation" }
+#else
+        if manual { pairing.choose() }
+#endif
     }
 
     private func resumeIfReady() {
@@ -461,16 +466,24 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     /// A replacement first authenticates beside the existing link. Only then fence this
     /// display epoch and flush the final drawing ahead of Pause on its original transport.
     private func stageRoute(_ invitation: ProbeInvitation, proposal: UUID?) {
-        guard !inBackground, !obscured, let original = link, let oldID = sessionID, let authorization else { return }
+        guard let original = link, let oldID = sessionID, let authorization else { return }
         let decline = { [weak self, weak original] in
             guard let self, let original, link === original, sessionID == oldID else { return }
-            pairing.mediaFailed(invitation, run: report?.record.runID)
             if let proposal, let answer = try? LiveRouteHandoff.declined(proposal) { original.sendControl(answer) }
+        }
+        guard !inBackground, !obscured, UIApplication.shared.isProtectedDataAvailable else { decline(); return }
+        let failed = { [weak self] in
+            if let self, sessionID == oldID { pairing.mediaFailed(invitation, run: report?.record.runID) }
+            decline()
         }
         do {
             try routeCandidate.start(invitation, using: authorization) { [weak self, weak original] next, proven in
                 guard let self, let original, link === original, sessionID == oldID, !inBackground, !obscured,
-                      UIApplication.shared.isProtectedDataAvailable else { next.stop(); return }
+                      UIApplication.shared.isProtectedDataAvailable else {
+                    decline()
+                    next.stop()
+                    return
+                }
                 input.synchronize(force: true)
                 original.onClose = nil
                 original.onMessage = nil
@@ -482,8 +495,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
                 self.authorization = proven
                 install(next, invitation: invitation, id: id, resuming: true, hasTicket: true)
                 updateControls()
-            } failed: { decline() }
-        } catch { decline() }
+            } failed: { failed() } abandoned: { decline() }
+        } catch { failed() }
     }
 
     private func isTransient(_ failure: ChallengeDiagnostics.Failure?) -> Bool {

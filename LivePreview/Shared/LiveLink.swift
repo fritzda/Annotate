@@ -17,6 +17,7 @@ final class LiveLink {
     private var releaseTransport: (() -> Void)?
     private var reading = false
     private var closed = false
+    var isOpen: Bool { !closed }
     private var sending = false
     private var ending: EndControl?
     private var sentEnd = false
@@ -107,6 +108,19 @@ final class LiveLink {
         }
         peer.start()
         return peer
+    }
+
+    /// Observe a proven candidate until the previous connection has delivered its final drawing and pause.
+    func monitorRouteCandidate(onStop: @escaping () -> Void, onWithdrawn: @escaping () -> Void) {
+        onClose = { _ in onWithdrawn() }
+        onMessage = { type, _ in
+            switch EndControl(rawValue: type) {
+            case .stop: onStop()
+            case .pause: onWithdrawn()
+            case nil: break
+            }
+        }
+        startReading()
     }
 
     func startReading() {

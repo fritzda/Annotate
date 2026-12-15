@@ -14,8 +14,54 @@ struct LivePairRecord: Codable, Equatable {
     }
 }
 
+enum LiveDevelopmentInvitations {
+    static var enabled: Bool {
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+        CommandLine.arguments.contains("--development-invitations")
+#else
+        false
+#endif
+    }
+}
+
+/// The chosen peer is captured with the display grant. Replacing or forgetting it retires the grant.
+struct LiveSharePeer {
+    private let record: LivePairRecord?
+
+    init?(_ record: LivePairRecord?, allowDevelopmentFiles: Bool = LiveDevelopmentInvitations.enabled) {
+        if let record {
+            guard record.secret.count == 32 else { return nil }
+        } else {
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+            guard allowDevelopmentFiles else { return nil }
+#else
+            return nil
+#endif
+        }
+        self.record = record
+    }
+
+    var isRemembered: Bool { record != nil }
+    func permits(_ current: LivePairRecord?) -> Bool { record == current }
+}
+
+struct LiveEnrollmentWindow {
+    private(set) var deadline: ContinuousClock.Instant?
+
+    mutating func open(at now: ContinuousClock.Instant = .now) {
+        deadline = now.advanced(by: .seconds(90))
+    }
+
+    mutating func close() { deadline = nil }
+
+    func isOpen(at now: ContinuousClock.Instant = .now) -> Bool {
+        deadline.map { now < $0 } ?? false
+    }
+}
+
 struct LivePairBeacon: Codable {
     static let service = "_annotatepair._tcp"
+    static let publicName = "Annotate Mac"
     let instance: UUID
     let name: String
     let request: Bool
@@ -30,18 +76,18 @@ struct LivePairBeacon: Codable {
 
     var txt: NWTXTRecord { NWTXTRecord(["name": name, "request": request ? "1" : "0", "tag": tag]) }
 
-    init(instance: UUID, name: String, request: Bool, record: LivePairRecord?) {
+    init(instance: UUID, request: Bool, record: LivePairRecord?) {
         self.instance = instance
-        self.name = Self.displayName(name)
+        self.name = Self.publicName
         self.request = request
         tag = record?.discoveryTag(instance) ?? ""
     }
 
     init?(result: NWBrowser.Result) {
         guard case .service(let id, _, _, _) = result.endpoint, let instance = UUID(uuidString: id),
-              case .bonjour(let txt) = result.metadata, let name = txt["name"] else { return nil }
+              case .bonjour(let txt) = result.metadata else { return nil }
         self.instance = instance
-        self.name = Self.displayName(name)
+        self.name = Self.publicName
         request = txt["request"] == "1"
         tag = txt["tag"] ?? ""
     }
@@ -64,6 +110,13 @@ struct LivePairRequest: Codable {
     let askToShare: Bool
     let stoppedRun: UUID?
     var routeHint: LivePairRouteHint? = nil
+
+    /// The Mac knows which listener carried the authenticated request, including requests from older clients.
+    func received(on lane: LiveSetupLane) -> Self {
+        Self(askToShare: askToShare, stoppedRun: stoppedRun,
+             routeHint: LivePairRouteHint(lane: lane, session: routeHint?.session,
+                                          failedRun: routeHint?.failedRun, failed: routeHint?.failed ?? []))
+    }
 }
 
 /// Both peers send a binding, hiding commitment before either opens its public key and random nonce.
@@ -174,7 +227,7 @@ struct LivePairAttempts {
     }
 }
 
-/// A setup lane is identified by the paired iPad inside its authenticated request.
+/// The Mac binds the setup lane to its listener after authenticating the iPad.
 enum LiveSetupLane: String, Codable, CaseIterable {
     case cable, wifi, bluetooth
 
@@ -219,6 +272,32 @@ struct LivePairRouteHint: Codable {
     func choices(for run: UUID, suppressed: Set<LiveMediaRoute>, cableAvailable: Bool) -> [LiveMediaRoute] {
         let unavailable = suppressed.union(run == failedRun ? Set(failed) : [])
         return lane.paths.filter { !unavailable.contains($0) && ($0 != .cable || cableAvailable) }
+    }
+}
+
+/// Protect a single initial proof from overlapping authenticated setup requests.
+struct LivePendingRouteOffer {
+    enum Decision { case proceed, wait, reuse }
+    let run: UUID
+    let path: LiveMediaRoute
+    let issued: Bool
+    let deadline: ContinuousClock.Instant
+
+    init(run: UUID, path: LiveMediaRoute, issued: Bool, now: ContinuousClock.Instant = .now) {
+        self.run = run
+        self.path = path
+        self.issued = issued
+        deadline = now.advanced(by: .seconds(issued ? 30 : 12))
+    }
+
+    func decision(for preferred: LiveMediaRoute, in id: UUID, now: ContinuousClock.Instant = .now) -> Decision {
+        guard run == id, now < deadline else { return .proceed }
+        if preferred == path { return issued ? .reuse : .proceed }
+        return !issued && preferred.priority < path.priority ? .proceed : .wait
+    }
+
+    func reportedFailed(by hint: LivePairRouteHint) -> Bool {
+        hint.failedRun == run && hint.failed.contains(path)
     }
 }
 

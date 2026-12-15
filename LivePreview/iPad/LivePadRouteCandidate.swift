@@ -10,6 +10,7 @@ final class LivePadRouteCandidate {
     private var challenge: ChallengePeer?
     private var candidate: LiveLink?
     private var timeout: Task<Void, Never>?
+    private var abandoned: (() -> Void)?
 
     init(dial: @escaping Dial = { LiveLink.connect(invitation: $0, onReady: $1, onError: $2) }) {
         self.dial = dial
@@ -17,15 +18,16 @@ final class LivePadRouteCandidate {
 
     func start(_ offer: ProbeInvitation, using active: LivePadResume,
                ready: @escaping (LiveLink, LivePadResume) -> Void,
-               failed: @escaping () -> Void) throws {
+               failed: @escaping () -> Void, abandoned: (() -> Void)? = nil) throws {
         var authorization = active
         guard authorization.redirect(to: offer) else { throw ProbeFailure("The route does not belong to this sharing session.") }
         cancel()
         let id = UUID()
         generation = id
+        self.abandoned = abandoned
         let reject = { [weak self] in
             guard let self, generation == id else { return }
-            cancel()
+            cancel(notifying: false)
             failed()
         }
         timeout = Task {
@@ -45,6 +47,7 @@ final class LivePadRouteCandidate {
                 peer.onResumeInvitation = nil
                 candidate = nil
                 generation = nil
+                self.abandoned = nil
                 timeout?.cancel()
                 timeout = nil
                 ready(peer, authorization)
@@ -54,7 +57,9 @@ final class LivePadRouteCandidate {
         if generation == id, candidate == nil { challenge = attempt }
     }
 
-    func cancel() {
+    func cancel(notifying: Bool = true) {
+        let notify = abandoned
+        abandoned = nil
         generation = nil
         timeout?.cancel()
         timeout = nil
@@ -64,5 +69,6 @@ final class LivePadRouteCandidate {
         candidate?.onResumeInvitation = nil
         candidate?.stop()
         candidate = nil
+        if notifying { notify?() }
     }
 }
