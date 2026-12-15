@@ -45,6 +45,7 @@ enum CableTransportChecks {
 @MainActor
 private final class EncryptedCableCheck {
     let id = UUID()
+    let lease = UUID()
     let fixture: FixtureIdentity
     let pad = LivePadCableTransport()
     var listener: LiveListener?
@@ -70,12 +71,12 @@ private final class EncryptedCableCheck {
             server.start { [self] offer in
                 let invitation = ProbeInvitation(destination: .cable(id), port: ProbeInvitation.cablePort,
                                                  pin: offer.pin, token: offer.token)
-                pad.prepare(sessionID: id) { [self] result in
+                pad.prepare(sessionID: id, lease: lease) { [self] result in
                     if case .failure(let error) = result { Self.fail(String(describing: error)) }
                     let candidate = ChallengePeer.tablet(invitation, interface: .loopback) { result in
                         if case .failure(let error) = result { Self.fail(error.description) }
                     }
-                    peer = LiveLink.start(candidate) { [self] link in
+                    peer = LiveLink.start(candidate, releaseTransport: { [self] in pad.release(lease: lease) }) { [self] link in
                         tablet = link
                         link.onMessage = { [self] kind, payload in
                             guard kind == 1, payload == picture else { Self.fail("Incorrect picture after relay.") }
@@ -106,6 +107,87 @@ private final class EncryptedCableCheck {
             Self.fail("The iPad did not verify the certificate and TLS 1.3 exporter.")
         }
         print("PASS pinned TLS 1.3 across both cable relays, 1,100,013 picture bytes and 401,007 returning ink bytes")
+        guard let mac, let tablet else { Self.fail("Missing authenticated USB peers.") }
+        let finalInk = Data(repeating: 0x9A, count: 490_027)
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            var sawInk = false, sawPause = false
+            mac.onMessage = { kind, payload in
+                if kind == 2, !sawInk, payload == finalInk { sawInk = true }
+                else if kind == LiveLink.EndControl.pause.rawValue, sawInk, !sawPause {
+                    sawPause = true
+                    mac.stop()
+                } else { Self.fail("Unexpected USB record while backgrounding.") }
+            }
+            mac.onClose = { _ in
+                if !sawPause { Self.fail("USB closed before the Mac received final ink and pause.") }
+            }
+            pad.applicationDidEnterBackground()
+            tablet.sendInkCommit(finalInk)
+            tablet.end(.pause) {
+                guard sawPause else { Self.fail("USB released the lease before the Mac processed pause.") }
+                done.resume()
+            }
+        }
+        print("PASS USB app switch delivered the final 490,027 ink bytes before pause and lease teardown")
+        try await checkBackgroundCleanup()
+    }
+
+    private func checkBackgroundCleanup() async throws {
+        let idle = LivePadCableTransport()
+        try idle.startDiscovery()
+        defer { idle.stop() }
+        try await requireListener(on: LiveCableLane.devicePort, open: true)
+        idle.applicationDidEnterBackground()
+        for port in [LiveCableLane.devicePort, LiveCableLane.control.localPort, LiveCableLane.pairing.localPort] {
+            try await requireListener(on: port, open: false)
+        }
+
+        // Leave both ends open to exercise the fallback when the app or peer cannot finish its pause.
+        try idle.startDiscovery()
+        let stream = LiveCableIO.localConnection(LiveCableLane.devicePort)
+        let client = LiveCableIO.localConnection(LiveCableLane.control.localPort)
+        defer { stream.cancel(); client.cancel() }
+        let session = UUID()
+        idle.prepare(sessionID: session, lease: UUID()) { result in
+            if case .failure(let error) = result { Self.fail(String(describing: error)) }
+            LiveCableIO.start(client)
+        }
+        LiveCableIO.start(stream)
+        try await LiveCableIO.send(LiveCableLane.control.offer(session: session), to: stream)
+        guard try await LiveCableIO.read(stream, count: 1) == Data([1]) else { Self.fail("Missing cable lease.") }
+        idle.applicationDidEnterBackground()
+        try await requireListener(on: LiveCableLane.devicePort, open: false)
+        try await LiveCableIO.send(Data([0x37]), to: client)
+        guard try await LiveCableIO.read(stream, count: 1) == Data([0x37]) else { Self.fail("USB drain lost its leased stream.") }
+        if (try? await LiveCableIO.read(stream, count: 1)) != nil { Self.fail("Unexpected data from stalled cable.") }
+        print("PASS idle USB listeners close immediately and an abandoned control relay expires")
+    }
+
+    private func requireListener(on port: NWEndpoint.Port, open: Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while await acceptsConnection(on: port) != open {
+            guard ContinuousClock.now < deadline else { Self.fail("USB listener \(port) did not reach the expected state (open = \(open)).") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func acceptsConnection(on port: NWEndpoint.Port) async -> Bool {
+        let probe = LiveCableIO.localConnection(port)
+        return await withCheckedContinuation { result in
+            probe.stateUpdateHandler = { state in
+                guard probe.stateUpdateHandler != nil else { return }
+                let connected: Bool
+                switch state {
+                case .ready: connected = true
+                case .waiting, .failed: connected = false
+                default: return
+                }
+                probe.stateUpdateHandler = nil
+                probe.cancel()
+                result.resume(returning: connected)
+            }
+            probe.start(queue: .main)
+        }
     }
 
     static func fail(_ reason: String) -> Never { print("FAIL \(reason)"); exit(1) }

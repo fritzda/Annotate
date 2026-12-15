@@ -42,7 +42,7 @@ final class LivePadCableTransport {
         } catch { stop(); throw error }
 #if os(iOS)
         background = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
-            object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
+            object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.applicationDidEnterBackground() } }
 #endif
     }
 
@@ -171,10 +171,28 @@ final class LivePadCableTransport {
         callback?(result)
     }
 
+    func applicationDidEnterBackground() { finishControlRelay() }
+
     func stop() { stop(reason: CancellationError()) }
 
     func release(lease: UUID) {
-        if currentLease == lease { stop() }
+        if currentLease == lease { finishControlRelay() }
+    }
+
+    private func finishControlRelay() {
+        // A completed TLS write can still be in the relay’s local socket. Retire discovery
+        // immediately and let just this session’s established stream deliver its final records.
+        let control = currentLease == nil ? nil : bridges.removeValue(forKey: .control)
+        stop()
+        guard let control else { return }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            control.cancel()
+        }
+        Task {
+            await control.value
+            timeout.cancel()
+        }
     }
 
     private func stop(reason: Error) {

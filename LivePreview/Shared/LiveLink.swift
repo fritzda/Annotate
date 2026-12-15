@@ -19,6 +19,8 @@ final class LiveLink {
     private var closed = false
     private var sending = false
     private var ending: EndControl?
+    private var sentEnd = false
+    private var endDeadline: Task<Void, Never>?
     private var endCompletions = [() -> Void]()
     private struct Record {
         let type: UInt8
@@ -30,6 +32,7 @@ final class LiveLink {
     private var timer: DispatchSourceTimer?
     private var lastReceived = ContinuousClock.now
     var usesBluetooth = false
+    private var usesRelay: Bool { usesBluetooth || releaseTransport != nil }
     // Older peers ignore this optional JSON control and keep the original record format.
     private static let radioCapability = Data(#"{"kind":"transport.bluetoothReceipts.v1"}"#.utf8)
     private var peerSupportsReceipts = false
@@ -74,9 +77,8 @@ final class LiveLink {
                 guard let peer else { return }
                 switch result {
                 case .success:
-                    start(peer) { link in
+                    start(peer, releaseTransport: release) { link in
                         link.usesBluetooth = invitation.usesBluetooth
-                        link.releaseTransport = release
                         onReady(link)
                     }
                 case .failure(let error):
@@ -96,8 +98,13 @@ final class LiveLink {
     }
 
     @discardableResult
-    static func start(_ peer: ChallengePeer, onReady: @escaping (LiveLink) -> Void) -> ChallengePeer {
-        peer.onAuthenticatedConnection = { onReady(LiveLink(authenticated: $0, role: $1)) }
+    static func start(_ peer: ChallengePeer, releaseTransport: (() -> Void)? = nil,
+                      onReady: @escaping (LiveLink) -> Void) -> ChallengePeer {
+        peer.onAuthenticatedConnection = { connection, role in
+            let link = LiveLink(authenticated: connection, role: role)
+            link.releaseTransport = releaseTransport
+            onReady(link)
+        }
         peer.start()
         return peer
     }
@@ -222,13 +229,16 @@ final class LiveLink {
         record.append(type)
         withUnsafeBytes(of: &headerLength) { record.append(contentsOf: $0) }
         record.append(data)
-        let context: NWConnection.ContentContext = EndControl(rawValue: type) == nil ? .defaultMessage : .finalMessage
+        // A relay can still be forwarding the preceding ink when localhost accepts Pause or Stop.
+        // Keep both halves open until the Mac reads that record and closes the session.
+        let finishOnSend = EndControl(rawValue: type) != nil && !usesRelay
+        let context: NWConnection.ContentContext = finishOnSend ? .finalMessage : .defaultMessage
         connection.send(content: record, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self] error in
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { processed?(false); return }
                 if error != nil { self.close("The live connection could not send data."); processed?(false); return }
                 self.sending = false
-                if let ending = self.ending, type == ending.rawValue {
+                if finishOnSend {
                     self.close("Disconnected.")
                 } else {
                     self.sendNext()
@@ -244,6 +254,8 @@ final class LiveLink {
             let next = pending.removeFirst()
             send(type: next.type, data: next.data)
         } else if let ending {
+            guard !sentEnd else { return }
+            sentEnd = true
             send(type: ending.rawValue, data: Data())
         } else if awaitingReceipt == nil, let latestSnapshot {
             self.latestSnapshot = nil
@@ -298,16 +310,30 @@ final class LiveLink {
     func end(_ control: EndControl, completion: (() -> Void)? = nil) {
         guard !closed, role == .iPad else { completion?(); return }
         if let completion { endCompletions.append(completion) }
-        guard ending == nil else { return }
+        if let ending {
+            if ending == .pause, control == .stop, !sentEnd {
+                self.ending = .stop
+                pending.removeAll()
+                sendNext()
+            }
+            return
+        }
         ending = control
         onMessage = nil
         onResumeInvitation = nil
+        if usesRelay, !reading { startReading() }
         timer?.cancel()
         timer = nil
         latestSnapshot = nil
         pending.removeAll { control == .stop || ($0.type != 2 && $0.type != 7 && $0.type != 8) }
         if !sending { sendNext() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in close("Disconnected.") }
+        // The controller releases its reference on backgrounding. Retain the link until the
+        // remote close, or a bounded fallback if the physical transport stops responding.
+        let timeout: Duration = usesRelay ? .seconds(10) : .seconds(1)
+        endDeadline = Task { [self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            close("Disconnected.")
+        }
     }
 
     private func receiveHeader() {
@@ -402,6 +428,8 @@ final class LiveLink {
     private func close(_ reason: String) {
         guard !closed else { return }
         closed = true
+        endDeadline?.cancel()
+        endDeadline = nil
         timer?.cancel()
         timer = nil
         pending.removeAll()

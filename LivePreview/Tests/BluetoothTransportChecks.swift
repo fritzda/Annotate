@@ -39,9 +39,13 @@ enum BluetoothTransportChecks {
             print("FAIL bounded Bluetooth ink compression"); exit(1)
         }
         print("PASS compressed ink round trip and invalid length rejection")
-        if let config = CommandLine.arguments.dropFirst().first { try await StreamCheck(config: config).run() }
+        if let config = CommandLine.arguments.dropFirst().first {
+            for trial in EndTrial.allCases { try await StreamCheck(config: config).run(trial) }
+        }
     }
 }
+
+private enum EndTrial: CaseIterable { case pause, legacyStop, silentMac }
 
 /// Only the radio is substituted. Bounded Foundation streams exercise both ends of the real stream bridge.
 @MainActor
@@ -57,7 +61,7 @@ private final class StreamCheck {
 
     init(config: String) throws { identity = try FixtureIdentity(config: config) }
 
-    func run() async throws {
+    func run(_ trial: EndTrial) async throws {
         var macInput: InputStream?, macOutput: OutputStream?, padInput: InputStream?, padOutput: OutputStream?
         Stream.getBoundStreams(withBufferSize: 853, inputStream: &macInput, outputStream: &padOutput)
         Stream.getBoundStreams(withBufferSize: 113, inputStream: &padInput, outputStream: &macOutput)
@@ -97,7 +101,7 @@ private final class StreamCheck {
                 let candidate = ChallengePeer.tablet(local, interface: .loopback) { result in
                     if case .failure(let error) = result { Self.fail(error.description) }
                 }
-                peer = LiveLink.start(candidate) { [self] link in
+                peer = LiveLink.start(candidate, releaseTransport: { [weak self] in self?.padBridge?.stop() }) { [self] link in
                     link.usesBluetooth = true; padLink = link
                     link.onMessage = { [self] type, data in
                         guard type == 1, data == picture else { Self.fail("Wrong picture across partial writes") }
@@ -106,8 +110,10 @@ private final class StreamCheck {
                     link.startReading(); link.sendLatest(type: 2, data: ink)
                 }
             } onReady: { [self] link in
-                link.usesBluetooth = true; macLink = link
+                // A previous Mac ignores the optional capability and uses the original ink records.
+                link.usesBluetooth = trial != .legacyStop; macLink = link
                 link.onMessage = { [self] type, data in
+                    if trial == .legacyStop, type == 7, data == Data(#"{"kind":"transport.bluetoothReceipts.v1"}"#.utf8) { return }
                     guard type == 2, data == ink else { Self.fail("Wrong returning ink across partial writes") }
                     gotInk = true; arrived()
                 }
@@ -117,8 +123,15 @@ private final class StreamCheck {
         guard peer?.pinnedLeafVerified == true, peer?.tls13ExporterVerified == true, let macBridge, let padBridge,
               macBridge.traffic.toRadio >= picture.count, padBridge.traffic.fromRadio >= picture.count,
               padBridge.traffic.toRadio >= ink.count, macBridge.traffic.fromRadio >= ink.count else { Self.fail("Missing TLS or byte proof") }
-        print("PASS pinned TLS 1.3 and duplex stream backpressure, 163871 picture bytes and 82459 ink bytes")
-        guard let host = macLink, let pad = padLink else { Self.fail("Missing authenticated links") }
+        guard let mac = macLink, let pad = padLink else { Self.fail("Missing authenticated links") }
+        if trial == .pause {
+            print("PASS pinned TLS 1.3 and duplex stream backpressure, 163871 picture bytes and 82459 ink bytes")
+            try await checkPacing(host: mac, pad: pad)
+        }
+        try await checkEnd(trial, mac: mac, pad: pad, listener: host)
+    }
+
+    private func checkPacing(host: LiveLink, pad: LiveLink) async throws {
         let before = host.radioReceiptCount
         var pictures = [UInt8]()
         var commits = [UInt8]()
@@ -148,6 +161,56 @@ private final class StreamCheck {
             Self.fail("An obsolete Bluetooth frame or ink preview was queued: \(pictures), \(commits)")
         }
         print("PASS slow radio kept the first and newest picture, and delivered the ink commit before stale previews")
+    }
+
+    private func checkEnd(_ trial: EndTrial, mac: LiveLink, pad: LiveLink, listener: LiveListener) async throws {
+        let points = (0..<1024).map { i -> [String: Double] in
+            let x = Double((i * 9067 + 13) % 9973) / 9973
+            let y = Double((i * 6529 + 19) % 9949) / 9949
+            return ["x": x, "y": y]
+        }
+        let stroke: [String: Any] = ["points": points, "width": 0.015, "color": [0.14, 0.57, 0.33, 1]]
+        var epoch = UUID().uuid
+        var ink = withUnsafeBytes(of: &epoch) { Data($0) }
+        ink.append(try JSONSerialization.data(withJSONObject: ["strokes": [stroke]]))
+        guard LiveLink.packInk(ink).count > 16_384 else { Self.fail("Final ink must cover multiple relay reads") }
+
+        var received = [UInt8]()
+        var macClosed = false
+        mac.onClose = { _ in macClosed = true }
+        mac.onMessage = { type, bytes in
+            if type == 2, bytes != ink { Self.fail("Stop delivered ink queued after the in-flight stroke") }
+            received.append(type)
+            if trial == .pause, type == 5 { mac.stop() } // HostWindow closes after accepting Pause.
+        }
+        if trial != .silentMac { pad.sendInkCommit(ink) }
+        if trial == .legacyStop {
+            pad.sendInkCommit(Data([0xee]))
+            pad.end(.pause) // Stop supersedes a Pause still queued behind the first write.
+        }
+        let started = ContinuousClock.now
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            pad.end(trial == .legacyStop ? .stop : .pause) {
+                // The real releaseTransport callback above has already closed the tablet's radio bridge.
+                switch trial {
+                case .pause:
+                    guard received == [2, 5], macClosed else { Self.fail("The radio closed before the final stroke and Pause arrived") }
+                case .legacyStop:
+                    guard received == [6] || received == [2, 6], listener.hasStopped else { Self.fail("Stop did not revoke the legacy session") }
+                case .silentMac:
+                    let elapsed = started.duration(to: .now)
+                    guard received == [5], !macClosed, elapsed >= .seconds(9), elapsed < .seconds(15) else {
+                        Self.fail("Silent Mac did not release on the tablet's bounded deadline: \(elapsed)")
+                    }
+                }
+                done.resume()
+            }
+        }
+        switch trial {
+        case .pause: print("PASS full \(ink.count)-byte final stroke and Pause reached the Mac before radio release")
+        case .legacyStop: print("PASS Stop discarded queued ink and revoked a Mac session without Bluetooth receipts")
+        case .silentMac: print("PASS a Mac holding Pause open released the tablet relay at the ten-second deadline")
+        }
     }
 
     static func fail(_ text: String) -> Never { print("FAIL \(text)"); exit(1) }
