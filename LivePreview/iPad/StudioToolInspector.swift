@@ -56,7 +56,7 @@ struct StudioToolInspector: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(Color(uiColor: StudioRailStyle.glyph))
         .background(Color(uiColor: StudioRailStyle.graphite))
-        .tint(Color(uiColor: StudioRailStyle.lime))
+        .tint(Color(uiColor: StudioRailStyle.mint))
         .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("studio.toolInspector")
     }
@@ -91,7 +91,7 @@ struct StudioToolInspector: View {
                 .frame(width: 38, height: 36)
                 .background(selected ? Color(uiColor: StudioRailStyle.selection) : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
-                    if selected { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(uiColor: StudioRailStyle.lime), lineWidth: 1.5) }
+                    if selected { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(uiColor: StudioRailStyle.mint), lineWidth: 1.5) }
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)

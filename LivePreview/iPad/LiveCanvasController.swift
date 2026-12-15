@@ -131,6 +131,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.tintColor = StudioRailStyle.accent
         view.backgroundColor = StudioRailStyle.graphite
         surface.backgroundColor = StudioRailStyle.matte
         statusLabel.font = UIFontMetrics(forTextStyle: .subheadline)
@@ -760,7 +761,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     private func updateControls() {
         connectionButton.setTitle(authorization == nil ? "Connect" : "Stop", for: .normal)
-        connectionButton.tintColor = authorization == nil ? StudioRailStyle.lime : .systemRed
+        connectionButton.tintColor = authorization == nil ? StudioRailStyle.mint : .systemRed
         updateRouteLabel()
         updateVideoButton()
         updateDisplayMenu()
@@ -799,7 +800,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         style.image = UIImage(systemName: isLive ? "circle.fill" : "pause.fill",
                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .bold))
         style.imagePadding = 5
-        style.baseForegroundColor = isLive ? StudioRailStyle.lime : StudioRailStyle.glyph
+        style.baseForegroundColor = isLive ? StudioRailStyle.mint : StudioRailStyle.glyph
         style.background.backgroundColor = isLive ? StudioRailStyle.selection : StudioRailStyle.graphite
         style.background.strokeColor = StudioRailStyle.border
         style.background.strokeWidth = 1

@@ -48,6 +48,7 @@ final class LiveMacPairing: NSObject {
             button.target = self
             button.action = action
         }
+        pair.bezelColor = StudioChrome.mint
         forget.controlSize = .small
         controls.orientation = .vertical
         controls.alignment = .leading
