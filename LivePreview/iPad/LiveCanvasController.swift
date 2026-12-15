@@ -238,6 +238,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         if authorization?.hasExpired() == true { expired(); return }
         if authorization == nil { connectIfInvited(); return }
         if let id = sessionID, !awaitingPauseTicket {
+            surface.video?.presentNext()
             decodeNext(id: id)
         } else { resumeIfReady() }
     }
