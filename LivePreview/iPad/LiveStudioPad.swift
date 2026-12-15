@@ -14,7 +14,7 @@ final class LiveStudioPad: ObservableObject {
     private let scroll = UIScrollView()
     private let filesButton = UIButton(type: .system)
     private weak var panel: UIViewController?
-    private let edgePreference = StudioPreference("toolbarEdge", default: LiveToolbarEdge.bottom)
+    private let edgePreference = StudioPreference("toolbarEdge", default: LiveToolbarEdge.left)
     private let grip = UIButton(type: .system)
     private let dockPreview = UIView()
     private var dockConstraints: [NSLayoutConstraint] = []
@@ -327,13 +327,11 @@ final class LiveStudioPad: ObservableObject {
     private func configureToolbar() {
         let parent = controller.view!
         scroll.showsHorizontalScrollIndicator = false
-        scroll.backgroundColor = .secondarySystemBackground
-        scroll.layer.cornerRadius = 17
-        scroll.layer.cornerCurve = .continuous
+        StudioRailStyle.apply(to: scroll)
         scroll.accessibilityIdentifier = "studioToolbar"
         scroll.translatesAutoresizingMaskIntoConstraints = false
         parent.addSubview(scroll)
-        dockPreview.backgroundColor = .systemBlue
+        dockPreview.backgroundColor = StudioRailStyle.lime
         dockPreview.layer.cornerRadius = 2
         dockPreview.isHidden = true
         dockPreview.isUserInteractionEnabled = false

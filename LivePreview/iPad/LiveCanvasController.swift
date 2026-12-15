@@ -7,10 +7,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private let surface = LiveCanvasSurface()
     private lazy var input = LiveCanvasInput(canvas: surface.canvas)
     private let statusLabel = UILabel()
-    private let toolsButton = UIButton(type: .system)
     private let displayButton = UIButton(type: .system)
     let settingsButton = UIButton(type: .system)
     private let statusBar = UIStackView()
+    private let routeLabel = UILabel()
     private let videoButton = UIButton(type: .system)
     private let connectionButton = UIButton(type: .system)
     private lazy var pairing = LivePadPairing(presenter: self, idle: { [weak self] in
@@ -124,19 +124,19 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         surface.canvas.resignFirstResponder()
     }
 
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        surface.backgroundColor = .black
-        statusLabel.font = .preferredFont(forTextStyle: .headline)
+        view.backgroundColor = StudioRailStyle.graphite
+        surface.backgroundColor = StudioRailStyle.matte
+        statusLabel.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
         statusLabel.adjustsFontForContentSizeCategory = true
-        statusLabel.textColor = .label
+        statusLabel.textColor = StudioRailStyle.glyph
         statusLabel.text = "Waiting for Mac"
         statusLabel.accessibilityIdentifier = "liveStatus"
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        toolsButton.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
-        toolsButton.accessibilityLabel = "Show drawing tools"
-        toolsButton.addTarget(self, action: #selector(showTools), for: .touchUpInside)
         displayButton.setImage(UIImage(systemName: "display.2"), for: .normal)
         displayButton.accessibilityLabel = "Choose Mac display"
         displayButton.accessibilityIdentifier = "liveDisplayPicker"
@@ -149,12 +149,19 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         settingsButton.isPointerInteractionEnabled = true
         settingsButton.addAction(UIAction { [weak self] _ in self?.studio?.showSettings() }, for: .touchUpInside)
         connectionButton.addTarget(self, action: #selector(changeConnection), for: .touchUpInside)
-        for item in [statusLabel, displayButton, videoButton, toolsButton, settingsButton, connectionButton] {
+        routeLabel.font = .preferredFont(forTextStyle: .caption1)
+        routeLabel.adjustsFontForContentSizeCategory = true
+        routeLabel.textColor = StudioRailStyle.secondary
+        routeLabel.accessibilityIdentifier = "liveTransport"
+        routeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusBar.overrideUserInterfaceStyle = .dark
+        statusBar.tintColor = StudioRailStyle.glyph
+        for item in [displayButton, statusLabel, settingsButton, routeLabel, videoButton, connectionButton] {
             statusBar.addArrangedSubview(item)
         }
-        statusBar.spacing = 8
+        statusBar.spacing = 5
         statusBar.alignment = .center
-        for button in [displayButton, videoButton, toolsButton, settingsButton, connectionButton] {
+        for button in [displayButton, videoButton, settingsButton, connectionButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
@@ -702,11 +709,14 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
-    @objc private func showTools() {
-        guard surface.canvas.isUserInteractionEnabled else { return }
-        if studio?.tool.isPencilKit == false { studio?.select(.pen) }
-        picker.setVisible(true, forFirstResponder: surface.canvas)
-        surface.canvas.becomeFirstResponder()
+    func showPencilKitTools(for tool: LiveStudioTool) {
+        guard tool.isPencilKit, let studio, displayReady else { return }
+        studio.dismissPanel { [weak self] in
+            guard let self, displayReady, surface.canvas.isUserInteractionEnabled else { return }
+            if studio.tool != tool { studio.select(tool) }
+            picker.setVisible(true, forFirstResponder: surface.canvas)
+            surface.canvas.becomeFirstResponder()
+        }
     }
 
     func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {
@@ -722,10 +732,29 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateRouteLabel()
+    }
+
+    private func updateRouteLabel() {
+        let title: String?
+        switch connectedRoute {
+        case .cable: title = "USB-C"
+        case .nearby: title = "Nearby Wi-Fi"
+        case .local: title = "Wi-Fi"
+        case .bluetooth: title = "Bluetooth"
+        case nil: title = nil
+        }
+        if routeLabel.text != title { routeLabel.text = title }
+        let hidden = !displayReady || title == nil || view.bounds.width < 550 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if routeLabel.isHidden != hidden { routeLabel.isHidden = hidden }
+    }
+
     private func updateControls() {
-        toolsButton.isEnabled = displayReady
         connectionButton.setTitle(authorization == nil ? "Connect" : "Stop", for: .normal)
-        connectionButton.tintColor = authorization == nil ? .systemBlue : .systemRed
+        connectionButton.tintColor = authorization == nil ? StudioRailStyle.lime : .systemRed
+        updateRouteLabel()
         updateVideoButton()
         updateDisplayMenu()
         studio?.refresh()
@@ -755,11 +784,19 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         case .frozen: title = "Frozen"
         case .resuming, .waitingForFreshFrame: title = "Resuming…"
         }
-        var style = UIButton.Configuration.tinted()
+        let isLive = playback.phase == .live
+        var style = UIButton.Configuration.plain()
         style.cornerStyle = .capsule
         style.buttonSize = .small
         style.title = title
-        style.baseForegroundColor = playback.phase == .live ? .systemGreen : .label
+        style.image = UIImage(systemName: isLive ? "circle.fill" : "pause.fill",
+                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .bold))
+        style.imagePadding = 5
+        style.baseForegroundColor = isLive ? StudioRailStyle.lime : StudioRailStyle.glyph
+        style.background.backgroundColor = isLive ? StudioRailStyle.selection : StudioRailStyle.graphite
+        style.background.strokeColor = StudioRailStyle.border
+        style.background.strokeWidth = 1
+        style.background.backgroundInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
         videoButton.configuration = style
         videoButton.accessibilityLabel = playback.phase == .frozen ? "Resume Mac video" : "Freeze Mac video"
         videoButton.accessibilityValue = title
