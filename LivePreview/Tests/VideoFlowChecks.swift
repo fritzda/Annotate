@@ -39,7 +39,8 @@ private enum VideoFlowChecks {
         let decoder = LiveVideoDecoder()
         let decodedFirst = try await decoder.decode(written.bytes)
         let decodedLast = try await decoder.decode(newest.bytes)
-        guard try centerBlue(decodedFirst) < 40, try centerBlue(decodedLast) > 225 else {
+        guard decodedFirst.signature == nil, decodedLast.signature == nil,
+              try centerBlue(decodedFirst) < 40, try centerBlue(decodedLast) > 225 else {
             throw CaptureFailure("Backpressure did not select the newest raw frame.")
         }
 

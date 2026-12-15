@@ -10,7 +10,7 @@ enum LiveVideoError: Error {
 /// VideoToolbox owns this surface. Both the sampling code and the GPU only read it.
 struct LiveVideoFrame: @unchecked Sendable {
     let pixels: CVPixelBuffer
-    let signature: UInt64
+    let signature: UInt64?
     var width: Int { CVPixelBufferGetWidth(pixels) }
     var height: Int { CVPixelBufferGetHeight(pixels) }
 }
@@ -84,6 +84,11 @@ actor LiveVideoDecoder {
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private var sequence: Int64 = 0
+    private let measuringPixelChanges: Bool
+
+    init(measuringPixelChanges: Bool = false) {
+        self.measuringPixelChanges = measuringPixelChanges
+    }
 
     func close() {
         if let session { VTDecompressionSessionInvalidate(session) }
@@ -110,7 +115,9 @@ actor LiveVideoDecoder {
         }
         guard status == noErr, let pixels = output.pixels,
               CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA else { throw LiveVideoError.decoder }
-        return LiveVideoFrame(pixels: pixels, signature: try signature(pixels))
+        // Keep the regular presentation path on the GPU. Pixel readback is for an opt-in fixture.
+        let signature = measuringPixelChanges ? try signature(pixels) : nil
+        return LiveVideoFrame(pixels: pixels, signature: signature)
     }
 
     private func configure(_ newParameters: [Data]) throws {

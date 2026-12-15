@@ -51,6 +51,11 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private var backgroundWorkID: UUID?
     private var challenge: ChallengePeer?
     private var link: LiveLink?
+    #if DEBUG
+    private let measuringPixelChanges = CommandLine.arguments.contains("--measure-decoded-pixels")
+    #else
+    private let measuringPixelChanges = false
+    #endif
     private var decoder: LiveVideoDecoder?
     private var decodeTask: Task<Void, Never>?
     private var pendingVideo: Data?
@@ -482,7 +487,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         if decoder != nil { return true }
         if surface.video != nil {
             // The existing Metal layer still holds this grant's frozen image and live ink.
-            decoder = LiveVideoDecoder()
+            decoder = LiveVideoDecoder(measuringPixelChanges: measuringPixelChanges)
             return true
         }
         guard let device = MTLCreateSystemDefaultDevice(), let video = LiveVideoView(device: device) else {
@@ -497,7 +502,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             finish(state: "failed", message: "Video display unavailable", reason: "render")
         }
         surface.install(video)
-        decoder = LiveVideoDecoder()
+        decoder = LiveVideoDecoder(measuringPixelChanges: measuringPixelChanges)
         return true
     }
 
@@ -526,15 +531,18 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
     }
 
-    private func presented(id: UUID, epoch: UUID, width: Int, height: Int, signature: UInt64) {
+    private func presented(id: UUID, epoch: UUID, width: Int, height: Int, signature: UInt64?) {
         guard sessionID == id, selection.accepts(epoch), !inBackground, !awaitingPauseTicket, let report else { return }
         let first = !displayReady
         let resumed = playback.phase == .waitingForFreshFrame
         playback.didPresent()
         if resumed { updateVideoButton() }
         report.record.renderedFrames += 1
-        if let lastSignature, lastSignature != signature { report.record.changedFrames += 1 }
-        lastSignature = signature
+        if let signature {
+            let changed = lastSignature.map { $0 != signature } ?? false
+            report.record.changedFrames = (report.record.changedFrames ?? 0) + (changed ? 1 : 0)
+            lastSignature = signature
+        }
         report.record.videoWidth = width
         report.record.videoHeight = height
         if first {

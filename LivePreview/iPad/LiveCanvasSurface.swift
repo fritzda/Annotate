@@ -21,7 +21,7 @@ final class LiveVideoView: UIView {
     private var presentationGeneration: UInt = 0
     private var pending: LiveVideoFrame?
     private(set) var presentedFrame: LiveVideoFrame?
-    var onPresented: ((Int, Int, UInt64) -> Void)?
+    var onPresented: ((Int, Int, UInt64?) -> Void)?
     var onError: (() -> Void)?
 
     init?(device: any MTLDevice) {

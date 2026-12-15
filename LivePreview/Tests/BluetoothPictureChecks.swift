@@ -7,7 +7,7 @@ private enum BluetoothPictureChecks {
     static func main() async throws {
         let width = 1024, height = 666
         let encoder = try CaptureEncoder(width: width, height: height, bluetooth: true)
-        let decoder = LiveVideoDecoder()
+        let decoder = LiveVideoDecoder(measuringPixelChanges: true)
         func picture(_ luminance: UInt8, at index: Int64) throws -> Data? {
             var output: CVPixelBuffer?
             let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
@@ -30,7 +30,7 @@ private enum BluetoothPictureChecks {
         let first = try await decoder.decode(bright)
         // The middle picture can be dropped while the radio is waiting for a receipt.
         let last = try await decoder.decode(latest)
-        guard !dark.isEmpty, first.width == width, last.height == height, first.signature != last.signature else {
+        guard !dark.isEmpty, first.width == width, last.height == height, let firstSignature = first.signature, let lastSignature = last.signature, firstSignature != lastSignature else {
             throw CaptureFailure("A paced Bluetooth picture failed to decode independently.")
         }
         print("PASS 1024 × 666 hardware H.264, two exact duplicate pictures skipped, newest changed picture decoded after dropping its predecessor")

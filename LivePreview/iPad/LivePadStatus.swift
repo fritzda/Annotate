@@ -73,7 +73,7 @@ final class LivePadStatus {
         var bluetoothInkPreviewRoundTripMs: Int?
         var decodedFrames = 0
         var renderedFrames = 0
-        var changedFrames = 0
+        var changedFrames: Int?
         var videoWidth = 0
         var videoHeight = 0
         var pencilContacts = 0
