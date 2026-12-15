@@ -50,7 +50,7 @@ enum SlideAccess: String, Codable {
         switch self {
         case .awaitingMac: "In the Mac sharing window, click Allow iPad Slide Control and choose your slideshow."
         case .opening: "Opening the chosen slideshow. Check the Mac for a permission request."
-        case .waitingForAudience: "Use Command-Tab on the Mac to bring the chosen slideshow forward. The arrows will turn on automatically."
+        case .waitingForAudience: "Bring the approved slideshow forward on the Mac. The arrows will turn on automatically."
         case .ready: "Slide control is on"
         case .stopped: "Slide control stopped. Choose a slideshow in the Mac sharing window to resume."
         case .focusChanged: "Return to the slideshow on the shared display and allow slide control again on the Mac."

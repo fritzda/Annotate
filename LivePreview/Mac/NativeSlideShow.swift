@@ -92,18 +92,27 @@ final class NativeSlideShow {
         return name(lhs) == name(rhs)
     }
 
-    func step(_ direction: SlideDirection, hostHandoff: Bool = false) throws {
+    func verifyDocument(hostHandoff: Bool) throws {
         let run = Sender(pid: pid)
         switch player {
         case .keynote:
             let front = Self.object("docu", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
-            guard try run.get("Plng").booleanValue, try run.string("ID  ", of: front) == identity else { throw Failure.unavailable }
+            guard try run.get("Plng").booleanValue else { throw SlideApprovalFailure(.nativeInactive, "Keynote ended playback.") }
+            guard try run.string("ID  ", of: front) == identity else {
+                throw SlideApprovalFailure(.nativeIdentity, "Keynote’s playing document changed.")
+            }
         case .powerPoint:
             let show = Self.property("pSSw", of: document)
-            guard try run.string("fNam", of: document) == identity else { throw Failure.unavailable }
+            guard try run.string("fNam", of: document) == identity else {
+                throw SlideApprovalFailure(.nativeIdentity, "PowerPoint’s playing document changed.")
+            }
             try Self.verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: run.get)
         }
-        _ = try run.send(Self.navigation(player, direction, pid: pid, document: document))
+    }
+
+    func step(_ direction: SlideDirection, hostHandoff: Bool = false) throws {
+        try verifyDocument(hostHandoff: hostHandoff)
+        _ = try Sender(pid: pid).send(Self.navigation(player, direction, pid: pid, document: document))
     }
 
     static func navigation(_ player: Player, _ direction: SlideDirection, pid: pid_t,

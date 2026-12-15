@@ -74,6 +74,13 @@ enum SlideControlChecks {
     }
 
     private static func checkNativePlayers() {
+        var initialHostControls = true
+        precondition(SlidePlayer.allowsForeground(11, player: 12, host: 11, initialHostHandoff: &initialHostControls))
+        precondition(SlidePlayer.allowsForeground(12, player: 12, host: 11, initialHostHandoff: &initialHostControls))
+        precondition(!SlidePlayer.allowsForeground(11, player: 12, host: 11, initialHostHandoff: &initialHostControls))
+        initialHostControls = true
+        precondition(!SlidePlayer.allowsForeground(99, player: 12, host: 11, initialHostHandoff: &initialHostControls))
+        precondition(!SlidePlayer.allowsForeground(11, player: 12, host: 11, initialHostHandoff: &initialHostControls))
         let display = CGRect(x: -1440, y: 0, width: 1440, height: 900)
         let window = display.insetBy(dx: 70, dy: 56)
         func native(_ bundle: String, _ title: String, frame: CGRect = window, document: Bool = false,

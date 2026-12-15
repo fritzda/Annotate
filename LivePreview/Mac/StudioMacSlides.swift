@@ -13,7 +13,12 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private var requested = false
     private var choiceID: UUID?
     private var session = SlideSession()
-    private var target: (any SlideControllingWindow)?
+    private struct Approval {
+        let window: any SlideControllingWindow
+        let epoch: UUID
+        let display: CGRect
+    }
+    private var approval: Approval?
     private var status: SlideAccess = .awaitingMac
     private var statusDetail: String?
     private var arming: Task<Void, Never>?
@@ -64,14 +69,14 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         if let choice = item.representedObject as? LocalChoice {
             return choice.id == choiceID && choice.epoch == studio.host.cursorDisplayEpoch && studio.link != nil
         }
-        item.state = session.grant == nil ? .off : .on
-        item.title = session.grant == nil ? "Allow iPad Slide Control" : "Stop iPad Slide Control"
+        item.state = approval == nil ? .off : .on
+        item.title = approval == nil ? "Allow iPad Slide Control" : "Stop iPad Slide Control"
         return studio.link != nil && studio.host.cursorDisplayEpoch != nil
     }
 
     /// Only a local action may ask for system permission or choose the slideshow.
     private func localEpoch() -> UUID? {
-        if session.grant != nil || arming != nil { disarm(.stopped); return nil }
+        if approval != nil || arming != nil { disarm(.stopped); return nil }
         guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch else { disarm(.resumeVideo); return nil }
         guard directHost() else { disarm(.directHost); return nil }
         guard permitted() else { disarm(.accessibility); requestPermission(); return nil }
@@ -144,14 +149,16 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             armID = nil
             guard let target = captured else { disarm(.unsupported); return }
             guard target.focused else { disarm(.activateWindow, stage: "Focus changed immediately before granting slide control."); return }
-            self.target = target
+            approval = Approval(window: target, epoch: epoch, display: display)
             session.arm(UUID(), epoch: epoch)
             report(.ready)
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(foregroundChanged(_:)),
+                name: NSWorkspace.didActivateApplicationNotification, object: nil)
             watch = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
                     guard let self else { return }
-                    if let failure = invalidTarget(epoch: epoch) { disarm(failure); return }
+                    refreshApproval()
                 }
             }
         }
@@ -165,17 +172,19 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             requested = true
             if studio.host.cursorDisplayEpoch == nil { disarm(.resumeVideo) }
             else if !directHost() { disarm(.directHost) }
-            else if session.grant != nil, let failure = invalidTarget(epoch: command.epoch) { disarm(failure) }
-            else { report(session.grant == nil && status == .resumeVideo ? .awaitingMac : status) }
+            else if approval != nil { refreshApproval(respond: true) }
+            else { report(status == .resumeVideo ? .awaitingMac : status) }
         case "studio.slideLeave":
             if studio.host.activeDisplayEpoch == command.epoch { requested = false; disarm(.awaitingMac) }
         case "studio.slideStep":
             guard let payload = command.payload, let step = SlideStep.read(payload), session.grant == step.grant,
-                  studio.host.activeDisplayEpoch == command.epoch, let target else { return true }
+                  studio.host.activeDisplayEpoch == command.epoch, let approval, approval.epoch == command.epoch else { return true }
+            refreshApproval()
             guard session.accept(step, epoch: command.epoch, now: ProcessInfo.processInfo.systemUptime) else { return true }
-            if let failure = invalidTarget(epoch: command.epoch) { disarm(failure); return true }
-            let outcome = target.step(step.direction)
-            if outcome.keepsGrant { report(outcome) } else { disarm(outcome) }
+            let outcome = approval.window.step(step.direction)
+            if outcome.keepsGrant { report(outcome) }
+            else if outcome == .focusChanged { pause("Focus moved before the approved window could receive the step.") }
+            else { disarm(outcome) }
         default: return false
         }
         return true
@@ -191,30 +200,75 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         return CGDisplayBounds(display)
     }
 
-    private func invalidTarget(epoch: UUID) -> SlideAccess? {
-        if studio.link == nil || studio.host.cursorDisplayEpoch != epoch || bounds == nil { return .resumeVideo }
-        if !permitted() { return .accessibility }
-        return target?.focused == true ? nil : .focusChanged
+    @objc private func foregroundChanged(_ notification: Notification) {
+        guard let approval, let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        // Read the actual activation notification: a quick app switch can fall entirely between polling ticks.
+        if !approval.window.allowsForeground(app.processIdentifier) {
+            if session.grant != nil { pause("Another application became frontmost.") }
+        } else {
+            refreshApproval()
+        }
+    }
+
+    private func refreshApproval(respond: Bool = false) {
+        guard let approval else { return }
+        guard studio.link != nil, studio.host.cursorDisplayEpoch == approval.epoch, bounds == approval.display else {
+            disarm(.resumeVideo); return
+        }
+        guard permitted() else { disarm(.accessibility); return }
+        switch approval.window.availability(resuming: session.grant == nil) {
+        case .ready:
+            if session.grant == nil {
+                // A queued step from before the switch cannot use this new grant or sequence space.
+                session.arm(UUID(), epoch: approval.epoch)
+                report(.ready)
+            } else if respond { report(status) }
+        case .paused(let detail):
+            if session.grant != nil || respond { pause(detail) }
+        case .ended(let failure):
+            disarm(failure.status, stage: failure.stage)
+        }
+    }
+
+    private func pause(_ detail: String) {
+        guard approval != nil else { return }
+        let wasActive = session.grant != nil
+        session.disarm()
+        // The first release disables both arrows on focusChanged. Newer iPads can also explain resumption.
+        if wasActive { sendWithdrawal(.focusChanged) }
+        report(.waitingForAudience, stage: detail)
     }
 
     private func disarm(_ reason: SlideAccess, stage: String? = nil) {
+        let hadApproval = approval != nil
         arming?.cancel()
         arming = nil
         armID = nil
         choiceID = nil
         watch?.cancel()
         watch = nil
-        target = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        approval = nil
         session.disarm()
+        if hadApproval, [.windowMoved, .nativeInactive, .nativeIdentity, .nativeQuery].contains(reason) {
+            sendWithdrawal(.stopped)
+        }
         report(reason, stage: stage)
+    }
+
+    private func sendWithdrawal(_ reason: SlideAccess) {
+        let reply = SlideAccessReply(status: reason, grant: nil)
+        studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
     }
 
     private func report(_ result: SlideAccess, stage: String? = nil) {
         if result != status || stage != nil { statusDetail = stage }
         status = result
-        approvalButton.isHidden = !requested && session.grant == nil && arming == nil
+        approvalButton.isHidden = !requested && approval == nil && arming == nil
         approvalButton.isEnabled = studio.link != nil && studio.host.cursorDisplayEpoch != nil && directHost()
-        if session.grant != nil { approvalButton.title = "Stop iPad Slide Control" }
+        if approval != nil {
+            approvalButton.title = session.grant == nil ? "Slide control paused · Stop" : "Stop iPad Slide Control"
+        }
         else {
             approvalButton.title = switch result {
             case .opening: "Opening slideshow · Cancel"

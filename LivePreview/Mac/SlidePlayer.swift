@@ -38,6 +38,12 @@ enum SlidePlayer {
     static let browserBundles: Set<String> = ["com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac",
         "org.mozilla.firefox", "com.brave.Browser", "org.chromium.Chromium", "company.thebrowser.Browser", "com.vivaldi.Vivaldi"]
 
+    static func allowsForeground(_ pid: pid_t, player: pid_t, host: pid_t, initialHostHandoff: inout Bool) -> Bool {
+        if initialHostHandoff, pid == host { return true }
+        initialHostHandoff = false
+        return pid == player
+    }
+
     static func native(bundle: String, title: String, frame: CGRect, display: CGRect, hasDocument: Bool,
                        windowControls: Bool, editorUI: Bool, markers: [String], playbackName: String? = nil) -> Bool {
         guard nativeBundles.contains(bundle), frame.width >= 120, frame.height >= 100,

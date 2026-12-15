@@ -23,8 +23,8 @@ import UIKit
         let arrows = studio.surface.subviews.compactMap { $0 as? UIStackView }.first!
         let previous = arrows.arrangedSubviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Previous slide" }!
         let next = arrows.arrangedSubviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Next slide" }!
-        func approve() throws {
-            let data = try JSONEncoder().encode(SlideAccessReply(status: .ready, grant: grant))
+        func approve(_ id: UUID? = nil) throws {
+            let data = try JSONEncoder().encode(SlideAccessReply(status: .ready, grant: id ?? grant))
             precondition(slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: data)))
         }
         slides.refresh()
@@ -56,6 +56,20 @@ import UIKit
         previous.sendActions(for: .touchUpInside)
         let steps = studio.sent.compactMap { command in command.payload.flatMap(SlideStep.read) }
         precondition(studio.tool == .marker && steps.map(\.sequence) == [1, 2] && steps.map(\.direction) == [.next, .previous])
+        let paused = try JSONEncoder().encode(SlideAccessReply(status: .focusChanged, grant: nil))
+        _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: paused))
+        precondition(!previous.isEnabled && !next.isEnabled && guidance.text == SlideAccess.focusChanged.guidance)
+        let resumable = try JSONEncoder().encode(SlideAccessReply(status: .waitingForAudience, grant: nil))
+        _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: resumable))
+        let beforeDisabledTap = studio.sent.count
+        next.sendActions(for: .touchUpInside)
+        precondition(!previous.isEnabled && !next.isEnabled && !guidance.isHidden && guidance.text == SlideAccess.waitingForAudience.guidance)
+        precondition(studio.sent.count == beforeDisabledTap)
+        let resumed = UUID()
+        try approve(resumed)
+        previous.sendActions(for: .touchUpInside)
+        let restored = studio.sent.last?.payload.flatMap(SlideStep.read)
+        precondition(next.isEnabled && guidance.isHidden && restored?.grant == resumed && restored?.sequence == 1)
         studio.controller.cursorVideoStatus = "Frozen"
         slides.refresh()
         precondition(!arrows.isHidden && !next.isEnabled)

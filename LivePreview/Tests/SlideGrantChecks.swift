@@ -29,7 +29,20 @@ import AppKit
         var selections = 0
         var failure: SlideApprovalFailure?
         var waitForUser = false
+        var windowOpen = true
+        var originalDocument = true
+        var resumeChecks = 0
         var actions = [SlideDirection]()
+        func allowsForeground(_ pid: pid_t) -> Bool { focused }
+        func availability(resuming: Bool) -> SlideAvailability {
+            guard windowOpen else { return .ended(SlideApprovalFailure(.windowMoved, "Fixture window closed.")) }
+            guard focused else { return .paused("Fixture switched apps.") }
+            if resuming {
+                resumeChecks += 1
+                guard originalDocument else { return .ended(SlideApprovalFailure(.nativeIdentity, "Fixture deck replaced.")) }
+            }
+            return .ready
+        }
         func step(_ direction: SlideDirection) -> SlideAccess { actions.append(direction); return .ready }
     }
 
@@ -166,21 +179,88 @@ import AppKit
         precondition(player.actions == [.next, .previous])
         player.focused = false
         try step(grant, 3, .next, epoch: epoch)
-        precondition(studio.replies.last?.status == .focusChanged && player.actions.count == 2)
+        precondition(studio.replies.dropLast().last?.status == .focusChanged && studio.replies.dropLast().last?.grant == nil)
+        precondition(studio.replies.last?.status == .waitingForAudience && studio.replies.last?.grant == nil && player.actions.count == 2)
+        let stop = feature.menuItems()[0]
+        precondition(feature.validateMenuItem(stop) && stop.title == "Stop iPad Slide Control" && feature.approvalButton.title.contains("Stop"))
+        try step(grant, 4, .next, epoch: epoch)
+        let repliesWhileAway = studio.replies.count
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.55))
+        precondition(studio.replies.count == repliesWhileAway && player.resumeChecks == 0)
         player.focused = true
-        allowLocally()
-        precondition(studio.replies.last?.grant != grant && studio.replies.last?.grant != nil)
+        let returnDeadline = Date(timeIntervalSinceNow: 3)
+        while studio.replies.last?.grant == nil && Date() < returnDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
         let second = studio.replies.last!.grant!
+        precondition(studio.replies.last?.status == .ready && second != grant && player.resumeChecks == 1)
+        try step(grant, 5, .next, epoch: epoch)
+        precondition(player.actions.count == 2)
+        try step(second, 1, .previous, epoch: epoch)
+        try step(second, 1, .previous, epoch: epoch)
+        precondition(player.actions == [.next, .previous, .previous])
+        player.focused = false
+        request()
+        player.originalDocument = false
+        player.focused = true
+        request()
+        precondition(studio.replies.last?.status == .nativeIdentity && studio.replies.last?.grant == nil)
+        precondition(studio.replies.dropLast().last?.status == .stopped, "Previously released iPads must see a terminal revocation.")
+        player.originalDocument = true
+        request()
+        precondition(studio.replies.last?.grant == nil)
+        allowLocally()
+        let beforeStop = studio.replies.last!.grant!
+        player.focused = false
+        request()
+        feature.approvalButton.performClick(nil)
+        player.focused = true
+        request()
+        try step(beforeStop, 1, .next, epoch: epoch)
+        precondition(studio.replies.last?.status == .stopped && player.actions.count == 3)
+        allowLocally()
+        player.focused = false
+        request()
+        player.windowOpen = false
+        request()
+        precondition(studio.replies.last?.status == .windowMoved && studio.replies.last?.grant == nil)
+        player.windowOpen = true
+        player.focused = true
+        request()
+        precondition(studio.replies.last?.grant == nil)
+        allowLocally()
+        let beforeFreeze = studio.replies.last!.grant!
+        player.focused = false
+        request()
         studio.host.cursorDisplayEpoch = nil
         feature.displayChanged()
         studio.host.cursorDisplayEpoch = epoch
-        try step(second, 1, .next, epoch: epoch)
-        precondition(player.actions.count == 2)
+        player.focused = true
+        request()
+        try step(beforeFreeze, 1, .next, epoch: epoch)
+        precondition(studio.replies.last?.grant == nil && player.actions.count == 3)
         allowLocally()
         let third = studio.replies.last!.grant!
+        player.focused = false
+        request()
         _ = feature.receive(LiveStudioCommand(kind: "studio.slideLeave", epoch: epoch))
+        player.focused = true
+        request()
         try step(third, 1, .next, epoch: epoch)
-        precondition(player.actions.count == 2)
-        print("PASS local Mac sharing-window picker, cross-Space discovery and visible delivery, local menu, permission feedback, grant revocation, display and focus checks")
+        precondition(studio.replies.last?.grant == nil && player.actions.count == 3)
+        allowLocally()
+        player.focused = false
+        request()
+        studio.link = nil
+        let disconnectDeadline = Date(timeIntervalSinceNow: 3)
+        while studio.replies.last?.status != .resumeVideo && Date() < disconnectDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        precondition(studio.replies.last?.status == .resumeVideo)
+        studio.link = true
+        player.focused = true
+        request()
+        precondition(studio.replies.last?.grant == nil)
+        print("PASS local chooser, isolated Spaces, native focus handoff, pause, automatic fresh grant on return, stale step rejection, deck/window identity, Stop and freeze")
     }
 }
