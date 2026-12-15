@@ -1,14 +1,6 @@
 import SwiftUI
 import UIKit
 
-private enum QuickToolColors {
-    static let graphite = Color(red: 0.14, green: 0.165, blue: 0.17)
-    static let glyph = Color(red: 0.97, green: 0.97, blue: 0.93)
-    static let secondary = Color(red: 0.77, green: 0.80, blue: 0.76)
-    static let lime = Color(red: 0.85, green: 0.93, blue: 0.56)
-    static let selection = Color(red: 0.25, green: 0.30, blue: 0.22)
-}
-
 /// Anchored to the selected tool. Every width has a 44-point target and its own visual sample.
 struct StudioToolInspector: View {
     @ObservedObject var studio: LiveStudioPad
@@ -40,7 +32,7 @@ struct StudioToolInspector: View {
                 if tool.hasStrokeWidth {
                     let components = CanvasInk.color(studio.color)
                     let brightness = 0.2126 * components[0] + 0.7152 * components[1] + 0.0722 * components[2]
-                    let outline = brightness < 0.45 ? QuickToolColors.secondary : Color.black
+                    let outline = brightness < 0.45 ? Color(uiColor: StudioRailStyle.secondary) : Color.black
                     HStack(spacing: 0) {
                         ForEach(Array(StudioMarkupStyles.widths(for: tool).enumerated()), id: \.element) { slot, width in
                             preset(width, thickness: 2 + 2.5 * CGFloat(slot), outline: outline, styles: styles)
@@ -62,9 +54,9 @@ struct StudioToolInspector: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .foregroundStyle(QuickToolColors.glyph)
-        .background(QuickToolColors.graphite)
-        .tint(QuickToolColors.lime)
+        .foregroundStyle(Color(uiColor: StudioRailStyle.glyph))
+        .background(Color(uiColor: StudioRailStyle.graphite))
+        .tint(Color(uiColor: StudioRailStyle.lime))
         .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("studio.toolInspector")
     }
@@ -80,7 +72,7 @@ struct StudioToolInspector: View {
                 if !largeType { Spacer(minLength: 0) }
                 Text(StudioSettingSlider.points(styles.values(tool).width))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(QuickToolColors.secondary)
+                    .foregroundStyle(Color(uiColor: StudioRailStyle.secondary))
                     .fixedSize()
             }
         }
@@ -97,9 +89,9 @@ struct StudioToolInspector: View {
                 .frame(width: 24, height: thickness)
                 .background { RoundedRectangle(cornerRadius: radius + 1).fill(outline).padding(-1) }
                 .frame(width: 38, height: 36)
-                .background(selected ? QuickToolColors.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(selected ? Color(uiColor: StudioRailStyle.selection) : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
-                    if selected { RoundedRectangle(cornerRadius: 8).strokeBorder(QuickToolColors.lime, lineWidth: 1.5) }
+                    if selected { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(uiColor: StudioRailStyle.lime), lineWidth: 1.5) }
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
