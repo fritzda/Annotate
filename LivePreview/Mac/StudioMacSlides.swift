@@ -8,12 +8,28 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private let permitted: () -> Bool
     private let requestPermission: () -> Void
     private let capture: (CGRect) async throws -> (any SlideControllingWindow)?
+    private let choices: @MainActor (CGRect) -> [SlideApprovalChoice]
+    private let presentChoices: @MainActor (NSButton, NSMenu) -> Void
+    private var requested = false
+    private var choiceID: UUID?
     private var session = SlideSession()
     private var target: (any SlideControllingWindow)?
     private var status: SlideAccess = .awaitingMac
     private var arming: Task<Void, Never>?
     private var armID: UUID?
     private var watch: Task<Void, Never>?
+    private(set) lazy var approvalButton: NSButton = {
+        let button = NSButton(title: "Allow iPad Slide Control…", target: self, action: #selector(pickSlideshow))
+        button.identifier = NSUserInterfaceItemIdentifier("studio.slideApproval")
+        button.isHidden = true
+        return button
+    }()
+
+    private struct LocalChoice {
+        let id: UUID
+        let epoch: UUID
+        let option: SlideApprovalChoice
+    }
 
     convenience init(studio: LiveStudioMac) {
         self.init(studio: studio, directHost: { Bundle.main.object(forInfoDictionaryKey: "AnnotateDirectCableHost") as? Bool == true },
@@ -23,12 +39,18 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     init(studio: LiveStudioMac, directHost: @escaping () -> Bool, permitted: @escaping () -> Bool,
-         requestPermission: @escaping () -> Void, capture: @escaping (CGRect) async throws -> (any SlideControllingWindow)?) {
+         requestPermission: @escaping () -> Void, capture: @escaping (CGRect) async throws -> (any SlideControllingWindow)?,
+         choices: @escaping @MainActor (CGRect) -> [SlideApprovalChoice] = SlideWindow.choices(in:),
+         presentChoices: @escaping @MainActor (NSButton, NSMenu) -> Void = { button, menu in
+             menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.maxY + 4), in: button)
+         }) {
         self.studio = studio
         self.directHost = directHost
         self.permitted = permitted
         self.requestPermission = requestPermission
         self.capture = capture
+        self.choices = choices
+        self.presentChoices = presentChoices
     }
 
     func menuItems() -> [NSMenuItem] {
@@ -38,33 +60,75 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let choice = item.representedObject as? LocalChoice {
+            return choice.id == choiceID && choice.epoch == studio.host.cursorDisplayEpoch && studio.link != nil
+        }
         item.state = session.grant == nil ? .off : .on
         item.title = session.grant == nil ? "Allow iPad Slide Control" : "Stop iPad Slide Control"
         return studio.link != nil && studio.host.cursorDisplayEpoch != nil
     }
 
-    /// Only a local menu action may ask for system permission or bind a new foreground player.
+    /// Only a local action may ask for system permission or choose the slideshow.
+    private func localEpoch() -> UUID? {
+        if session.grant != nil || arming != nil { disarm(.stopped); return nil }
+        guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch else { disarm(.resumeVideo); return nil }
+        guard directHost() else { disarm(.directHost); return nil }
+        guard permitted() else { disarm(.accessibility); requestPermission(); return nil }
+        return epoch
+    }
+
+    @objc private func pickSlideshow() {
+        guard let epoch = localEpoch(), let bounds else { return }
+        let options = choices(bounds)
+        guard !options.isEmpty else { disarm(.unsupported); return }
+        let menu = NSMenu()
+        let id = UUID()
+        choiceID = id
+        for option in options {
+            let item = menu.addItem(withTitle: option.title, action: #selector(selectSlideshow(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = LocalChoice(id: id, epoch: epoch, option: option)
+        }
+        presentChoices(approvalButton, menu)
+    }
+
+    @objc private func selectSlideshow(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? LocalChoice, choice.id == choiceID,
+              studio.link != nil, let epoch = studio.host.cursorDisplayEpoch, epoch == choice.epoch,
+              permitted(), let bounds else { return }
+        choiceID = nil
+        arm(epoch: epoch, display: bounds, capture: choice.option.select)
+    }
+
     @objc private func toggle() {
-        if session.grant != nil || arming != nil { disarm(.stopped); return }
-        guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch else { disarm(.resumeVideo); return }
-        guard directHost() else { disarm(.directHost); return }
-        guard permitted() else { disarm(.accessibility); requestPermission(); return }
+        guard let epoch = localEpoch(), let bounds else { return }
+        // Clicking the app menu from the sharing window should offer the same local picker as its button.
+        if NSApp.isActive, approvalButton.window?.isVisible == true {
+            requested = true
+            report(.awaitingMac)
+            pickSlideshow()
+        } else {
+            arm(epoch: epoch, display: bounds) { [capture] in try await capture(bounds) }
+        }
+    }
+
+    private func arm(epoch: UUID, display: CGRect, capture: @escaping () async throws -> (any SlideControllingWindow)?) {
         let attempt = UUID()
         armID = attempt
         arming = Task { [weak self] in
-            // Let AppKit dismiss the status menu and return keyboard focus to the locally selected window.
+            // Let AppKit dismiss the local menu before restoring the selected window.
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             guard let self else { return }
-            guard studio.link != nil, studio.host.cursorDisplayEpoch == epoch, let bounds else { disarm(.resumeVideo); return }
+            guard studio.link != nil, studio.host.cursorDisplayEpoch == epoch, self.bounds == display else { disarm(.resumeVideo); return }
             let captured: (any SlideControllingWindow)?
-            do { captured = try await capture(bounds) }
+            do { captured = try await capture() }
             catch {
                 guard armID == attempt else { return }
                 disarm(error as? NativeSlideShow.Failure == .authorization ? .automation : .unsupported)
                 return
             }
             guard armID == attempt, studio.link != nil, studio.host.cursorDisplayEpoch == epoch,
-                  self.bounds == bounds else { return }
+                  self.bounds == display else { return }
             arming = nil
             armID = nil
             guard let target = captured, target.focused else { disarm(.unsupported); return }
@@ -79,18 +143,20 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
                 }
             }
         }
+        report(.opening)
     }
 
     func receive(_ command: LiveStudioCommand) -> Bool {
         switch command.kind {
         case "studio.slideRequest":
             guard studio.link != nil, studio.host.activeDisplayEpoch == command.epoch else { return true }
+            requested = true
             if studio.host.cursorDisplayEpoch == nil { disarm(.resumeVideo) }
             else if !directHost() { disarm(.directHost) }
             else if session.grant != nil, let failure = invalidTarget(epoch: command.epoch) { disarm(failure) }
             else { report(session.grant == nil && status == .resumeVideo ? .awaitingMac : status) }
         case "studio.slideLeave":
-            if studio.host.activeDisplayEpoch == command.epoch { disarm(.awaitingMac) }
+            if studio.host.activeDisplayEpoch == command.epoch { requested = false; disarm(.awaitingMac) }
         case "studio.slideStep":
             guard let payload = command.payload, let step = SlideStep.read(payload), session.grant == step.grant,
                   studio.host.activeDisplayEpoch == command.epoch, let target else { return true }
@@ -105,6 +171,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     func displayChanged() {
+        requested = false
         disarm(studio.host.activeDisplayEpoch != nil && studio.host.cursorDisplayEpoch == nil ? .resumeVideo : .awaitingMac)
     }
 
@@ -123,6 +190,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         arming?.cancel()
         arming = nil
         armID = nil
+        choiceID = nil
         watch?.cancel()
         watch = nil
         target = nil
@@ -132,6 +200,21 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
 
     private func report(_ result: SlideAccess) {
         status = result
+        approvalButton.isHidden = !requested && session.grant == nil && arming == nil
+        approvalButton.isEnabled = studio.link != nil && studio.host.cursorDisplayEpoch != nil && directHost()
+        if session.grant != nil { approvalButton.title = "Stop iPad Slide Control" }
+        else {
+            approvalButton.title = switch result {
+            case .opening: "Opening slideshow · Cancel"
+            case .unsupported: "No slideshow on this display · Retry…"
+            case .accessibility: "Allow Accessibility · Retry slide control…"
+            case .automation: "Allow Automation · Retry slide control…"
+            case .focusChanged: "Slideshow lost focus · Choose again…"
+            default: "Allow iPad Slide Control…"
+            }
+        }
+        approvalButton.toolTip = result.guidance
+        approvalButton.setAccessibilityHelp(result.guidance)
         let reply = SlideAccessReply(status: result, grant: session.grant)
         studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
     }

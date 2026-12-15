@@ -25,6 +25,8 @@ import AppKit
 @main @MainActor enum SlideGrantChecks {
     private final class Player: SlideControllingWindow {
         var focused = true
+        var offered = true
+        var selections = 0
         var actions = [SlideDirection]()
         func step(_ direction: SlideDirection) -> SlideAccess { actions.append(direction); return .ready }
     }
@@ -32,6 +34,16 @@ import AppKit
     static func main() throws {
         _ = NSApplication.shared
         precondition(!NSScreen.screens.isEmpty, "Run the slide grant fixture in a logged-in desktop session.")
+        let frame = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        let title = "PowerPoint Slide Show – [Test deck]"
+        var row: [String: Any] = [kCGWindowNumber as String: UInt32(41), kCGWindowName as String: title,
+            kCGWindowOwnerPID as String: Int32(123), kCGWindowBounds as String: frame.dictionaryRepresentation]
+        precondition(SlideWindowList.localPicker.number(pid: 123, frame: frame, title: title, in: [row]) == 41)
+        precondition(SlideWindowList.onScreen.number(pid: 123, frame: frame, title: title, in: [row]) == nil)
+        row[kCGWindowIsOnscreen as String] = true
+        precondition(SlideWindowList.onScreen.number(pid: 123, frame: frame, title: title, in: [row]) == 41)
+        precondition(SlideWindowList.onScreen.number(pid: 123, frame: frame, title: title, in: [row, row]) == nil)
+        precondition(SlideWindowList.localPicker.number(pid: 123, frame: frame.offsetBy(dx: 2400, dy: 0), title: title, in: [row]) == nil)
         let studio = LiveStudioMac(), player = Player(), epoch = studio.host.activeDisplayEpoch!
         let badRequest = LiveStudioCommand(kind: "studio.slideRequest", epoch: epoch, flag: true, payload: Data([1]))
         let oversized = LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: Data(repeating: 1, count: 1024))
@@ -40,8 +52,14 @@ import AppKit
             precondition(LiveStudioCommand.read(bytes, epoch: epoch) == nil, "Malformed slide envelope accepted")
         }
         var permitted = true, permissionRequests = 0, direct = true
+        var picker: NSMenu?
         let feature = StudioMacSlides(studio: studio, directHost: { direct }, permitted: { permitted },
-            requestPermission: { permissionRequests += 1 }, capture: { _ in player })
+            requestPermission: { permissionRequests += 1 }, capture: { _ in player }, choices: { _ in
+                player.offered ? [SlideApprovalChoice(title: "PowerPoint · Test deck") {
+                    player.selections += 1
+                    return player
+                }] : []
+            }, presentChoices: { _, menu in picker = menu })
         func request() { _ = feature.receive(LiveStudioCommand(kind: "studio.slideRequest", epoch: epoch)) }
         func allowLocally() {
             let item = feature.menuItems()[0]
@@ -52,8 +70,34 @@ import AppKit
             let bytes = try JSONEncoder().encode(SlideStep(grant: grant, sequence: sequence, direction: direction))
             _ = feature.receive(LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: bytes))
         }
+        precondition(feature.approvalButton.isHidden)
         request()
         precondition(studio.replies.last?.status == .awaitingMac && studio.replies.last?.grant == nil)
+        precondition(!feature.approvalButton.isHidden && feature.approvalButton.isEnabled && player.selections == 0 && picker == nil)
+        feature.approvalButton.performClick(nil)
+        let choice = picker!.items.first!
+        precondition(choice.title == "PowerPoint · Test deck" && studio.replies.last?.grant == nil)
+        feature.displayChanged()
+        NSApp.sendAction(choice.action!, to: choice.target, from: choice)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        precondition(player.selections == 0 && feature.approvalButton.isHidden)
+        request()
+        player.offered = false
+        feature.approvalButton.performClick(nil)
+        precondition(studio.replies.last?.status == .unsupported && studio.replies.last?.grant == nil)
+        player.offered = true
+        feature.approvalButton.performClick(nil)
+        let selected = picker!.items.first!
+        NSApp.sendAction(selected.action!, to: selected.target, from: selected)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        precondition(studio.replies.last?.status == .ready && player.selections == 1)
+        let buttonGrant = studio.replies.last!.grant!
+        try step(buttonGrant, 1, .next, epoch: epoch)
+        precondition(player.actions == [.next])
+        player.actions.removeAll()
+        feature.approvalButton.performClick(nil)
+        try step(buttonGrant, 2, .next, epoch: epoch)
+        precondition(studio.replies.last?.status == .stopped && player.actions.isEmpty)
         try step(UUID(), 1, .next, epoch: epoch)
         precondition(player.actions.isEmpty && permissionRequests == 0)
         direct = false
@@ -89,6 +133,6 @@ import AppKit
         _ = feature.receive(LiveStudioCommand(kind: "studio.slideLeave", epoch: epoch))
         try step(third, 1, .next, epoch: epoch)
         precondition(player.actions.count == 2)
-        print("PASS local Mac approval, permission feedback, distinct grants, live video, active focus, iPad exit and per-step delivery")
+        print("PASS local Mac sharing-window picker, cross-Space discovery and visible delivery, local menu, permission feedback, grant revocation, display and focus checks")
     }
 }

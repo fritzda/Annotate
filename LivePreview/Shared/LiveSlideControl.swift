@@ -41,13 +41,14 @@ struct SlideSession {
 }
 
 enum SlideAccess: String, Codable {
-    case awaitingMac, ready, stopped, focusChanged, unsupported, accessibility, automation, uncertain, directHost, resumeVideo, controlsHidden, boundary
+    case awaitingMac, opening, ready, stopped, focusChanged, unsupported, accessibility, automation, uncertain, directHost, resumeVideo, controlsHidden, boundary
 
     var guidance: String {
         switch self {
-        case .awaitingMac: "On the Mac, open the slideshow and choose Allow iPad Slide Control in Annotate Live’s menu bar menu."
+        case .awaitingMac: "In the Mac sharing window, click Allow iPad Slide Control and choose your slideshow."
+        case .opening: "Opening the chosen slideshow. Check the Mac for a permission request."
         case .ready: "Slide control is on"
-        case .stopped: "Slide control stopped on the Mac. Enable it again in Annotate Live’s menu bar menu."
+        case .stopped: "Slide control stopped. Choose a slideshow in the Mac sharing window to resume."
         case .focusChanged: "Return to the slideshow on the shared display and allow slide control again on the Mac."
         case .unsupported: "Start a Keynote, PowerPoint or Google Slides slideshow on the shared display, then allow slide control again."
         case .accessibility: "Allow Annotate Live in Mac Accessibility settings, return to the slideshow and allow slide control again."

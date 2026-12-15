@@ -41,8 +41,9 @@ enum SlidePlayer {
     static func native(bundle: String, title: String, frame: CGRect, display: CGRect, hasDocument: Bool,
                        windowControls: Bool, editorUI: Bool, markers: [String], playbackName: String? = nil) -> Bool {
         guard nativeBundles.contains(bundle), frame.width >= 120, frame.height >= 100,
-              display.insetBy(dx: -1, dy: -1).contains(frame), !editorUI, !hasDocument else { return false }
+              display.insetBy(dx: -1, dy: -1).contains(frame), !editorUI else { return false }
         if bundle == "com.microsoft.Powerpoint", NativeSlideShow.powerPointDeck(in: title) != nil { return true }
+        guard !hasDocument else { return false }
         let title = title.lowercased()
         guard !title.contains("presenter display"), !title.contains("presenter view"),
               !title.contains("speaker notes"), !title.hasPrefix("rehears") else { return false }
@@ -52,6 +53,16 @@ enum SlidePlayer {
         if let playbackName, NativeSlideShow.sameName(title, playbackName.lowercased()) { return true }
         // Fullscreen editors retain their document or editing controls. The detached audience window can be untitled.
         return !windowControls && abs(display.width - frame.width) <= 2 && abs(display.height - frame.height) <= 2
+    }
+
+    static func presenter(bundle: String, title: String, audienceTitle: String) -> Bool {
+        if bundle == "com.microsoft.Powerpoint" {
+            guard let deck = NativeSlideShow.powerPointDeck(in: audienceTitle),
+                  let presenterDeck = NativeSlideShow.powerPointDeck(in: title, player: "powerpoint presenter view") else { return false }
+            return NativeSlideShow.sameName(deck, presenterDeck)
+        }
+        return ["com.apple.Keynote", "com.apple.iWork.Keynote"].contains(bundle)
+            && ["presenter display", "presenter view"].contains(title.lowercased())
     }
 
     static func unsafeFocus(role: String, subrole: String, editable: Bool) -> Bool {

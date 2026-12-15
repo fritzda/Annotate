@@ -32,6 +32,12 @@ import UIKit
         toggle.sendActions(for: .touchUpInside)
         slides.refresh()
         precondition(!arrows.isHidden && !next.isEnabled && studio.sent.map(\.kind) == ["studio.slideRequest"])
+        let guidance = arrows.arrangedSubviews.compactMap { $0 as? UILabel }.first!
+        for status in [SlideAccess.awaitingMac, .opening, .unsupported, .automation] {
+            let bytes = try JSONEncoder().encode(SlideAccessReply(status: status, grant: nil))
+            _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
+            precondition(!guidance.isHidden && guidance.text == status.guidance && !next.isEnabled && !previous.isEnabled)
+        }
         for edge in LiveToolbarEdge.allCases {
             studio.toolbarEdge = edge
             slides.refresh()
