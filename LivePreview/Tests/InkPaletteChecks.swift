@@ -14,6 +14,7 @@ import UIKit
 @main @MainActor
 private enum InkPaletteChecks {
     static func main() {
+        checkCustomPalettes()
         let domain = "annotate.tests.ink-palettes.\(UUID())"
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -21,15 +22,19 @@ private enum InkPaletteChecks {
         controller.loadViewIfNeeded()
         let studio = controller.studio!
         let inks = StudioInkPalettes(studio: studio, defaults: defaults)
+        let group = inks.toolbarGroup()
+        group.frame = CGRect(origin: .zero, size: group.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize))
+        group.layoutIfNeeded()
         let buttons = inks.toolbarButtons()
-        precondition(buttons.count == 5)
+        precondition(buttons.count == 5 && buttons.allSatisfy { $0.bounds.size == CGSize(width: 30, height: 44) })
         expectSelection(0, in: buttons)
         let whiteOutline = outlinePixels(buttons[4], dark: false)
         precondition(whiteOutline > 16, "White ink needs a visible boundary on light chrome")
         buttons[4].sendActions(for: .touchUpInside)
         expectSelection(4, in: buttons)
-        precondition(outlinePixels(buttons[4], dark: false) > whiteOutline + 16,
-                     "The selected white swatch needs an additional visible mark")
+        let selectedOutline = outlinePixels(buttons[4], dark: false)
+        precondition(selectedOutline > whiteOutline + 16,
+                     "The selected white swatch needs an additional visible mark (\(whiteOutline), \(selectedOutline))")
 
         studio.select(.marker)
         buttons[3].sendActions(for: .touchUpInside)
@@ -105,6 +110,25 @@ private enum InkPaletteChecks {
         picker.selectedTool = PKInkingTool(.marker, color: color, width: 18)
     }
 
+    private static func checkCustomPalettes() {
+        var book = try! JSONDecoder().decode(StudioPaletteBook.self, from: Data(#"{"palette":2,"slot":3,"edits":{"2.3":1122867}}"#.utf8))
+        book.normalize()
+        precondition(book.name == "Dusk" && book.colors[3] == 0x112233)
+        book.add(0x442211)
+        precondition(book.slot == 5 && book.colors.last == 0x442211)
+        precondition(book.saveAs("  Workshop  ") && book.name == "Workshop")
+        let id = book.customID!
+        book.replaceColor(at: 5, with: 0x224466)
+        precondition(!book.saveAs("workshop") && !book.saveAs("Dusk") && !book.saveAs("  "))
+        book.choose(preset: 2)
+        precondition(book.colors[5] == 0x442211)
+        book = try! JSONDecoder().decode(StudioPaletteBook.self, from: JSONEncoder().encode(book))
+        book.choose(custom: id)
+        precondition(book.colors[5] == 0x224466 && book.colors[3] == 0x112233)
+        book.removeCurrentCustom()
+        precondition(book.name == "Dusk" && book.saved?.isEmpty == true)
+    }
+
     private static func choose(_ name: String, in inks: StudioInkPalettes) {
         let actions = inks.paletteMenu().children.compactMap { $0 as? UIAction }
         UIControl().sendAction(actions.first { $0.title == name }!)
@@ -129,7 +153,6 @@ private enum InkPaletteChecks {
 
     private static func outlinePixels(_ button: UIButton, dark: Bool) -> Int {
         let side = 44
-        button.frame = CGRect(x: 0, y: 0, width: side, height: side)
         button.traitOverrides.userInterfaceStyle = dark ? .dark : .light
         button.updateTraitsIfNeeded()
         button.layoutIfNeeded()
@@ -139,10 +162,11 @@ private enum InkPaletteChecks {
                                     bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
             context.setFillColor(gray: dark ? 0 : 1, alpha: 1)
-            context.fill(button.bounds)
+            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
             button.traitCollection.performAsCurrent {
-                button.layer.displayIfNeeded()
-                button.layer.render(in: context)
+                UIGraphicsPushContext(context)
+                button.draw(button.bounds)
+                UIGraphicsPopContext()
             }
         }
         return stride(from: 0, to: pixels.count, by: 4).filter { dark ? pixels[$0] > 175 : pixels[$0] < 80 }.count

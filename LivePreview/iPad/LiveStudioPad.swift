@@ -316,7 +316,10 @@ final class LiveStudioPad {
             toolButtons[item] = button
             addButton(button)
         }
-        for button in features.flatMap({ $0.toolbarButtons() }) { addButton(button) }
+        for feature in features {
+            if let palettes = feature as? StudioInkPalettes { toolbar.addArrangedSubview(palettes.toolbarGroup()) }
+            else { for button in feature.toolbarButtons() { addButton(button) } }
+        }
         menuButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
         menuButton.accessibilityLabel = "Canvas tools and settings"
         menuButton.showsMenuAsPrimaryAction = true
