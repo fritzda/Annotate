@@ -43,6 +43,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     func discover() throws {
         foregroundDiscovery = true
         try start()
+        scanIfNeeded()
     }
 
     func endDiscovery() {
@@ -74,9 +75,31 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
             central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: false])
 #if os(iOS)
             background = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
-                object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
+                object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.pauseForBackground() } }
 #endif
         } catch { stop(error); throw error }
+    }
+
+    private func pauseForBackground() {
+        foregroundDiscovery = false
+        guard let request = requests[.control], request.bridge != nil else { stop(); return }
+        if central?.state == .poweredOn { central?.stopScan() }
+        if let pairing = requests[.pairing] { release(pairing.lease) }
+
+        // The canvas sends its last committed ink and pause over this lease after the scene hides.
+        let lease = request.lease
+        request.timer?.cancel()
+        requests[.control]?.timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            self?.release(lease)
+        }
+    }
+
+    private func scanIfNeeded() {
+        guard let central, central.state == .poweredOn, !central.isScanning,
+              foregroundDiscovery || requests.values.contains(where: { $0.complete != nil }) else { return }
+        onProgress?("Scanning for the Mac")
+        central.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
     }
 
     func prepare(_ lane: LiveBluetoothLane, id: UUID, lease: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
@@ -97,6 +120,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
             if lane == .control { self?.onProgress?(message) }
             self?.fail(lane, lease: lease, ProbeFailure(message))
         }
+        scanIfNeeded()
         openRequested()
     }
 
@@ -185,8 +209,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         guard manager === central else { return }
         switch manager.state {
         case .poweredOn:
-            onProgress?("Scanning for the Mac")
-            manager.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
+            scanIfNeeded()
         case .unauthorized, .poweredOff, .unsupported:
             let message = manager.state == .unauthorized ? "Allow Bluetooth for Annotate in Settings." :
                 (manager.state == .poweredOff ? "Bluetooth is off on the iPad." : "Bluetooth LE is unavailable on this iPad.")
@@ -199,7 +222,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard self.central === central, devices[peripheral.identifier] == nil, devices.count < 6 else { return }
+        guard self.central === central, central.isScanning, devices[peripheral.identifier] == nil, devices.count < 6 else { return }
         onProgress?("Found the Mac radio")
         devices[peripheral.identifier] = peripheral
         peripheral.delegate = self
@@ -234,7 +257,7 @@ final class LivePadBluetoothTransport: NSObject, @preconcurrency CBCentralManage
         devices[peripheral.identifier] = nil
         if central === manager, manager.state == .poweredOn {
             manager.stopScan()
-            manager.scanForPeripherals(withServices: [LiveBluetoothAdvertisement.service])
+            scanIfNeeded()
         }
     }
 
