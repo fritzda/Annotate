@@ -22,7 +22,7 @@ final class StudioDrawingLibrary: LiveStudioFeature {
         }
     }
 
-    fileprivate func snapshot(on target: LibraryDisplayTarget) throws -> LibraryDrawing {
+    func snapshot(on target: LibraryDisplayTarget) throws -> LibraryDrawing {
         try target.check(active)
         guard let studio else { throw LibraryDisplayTarget.Failure.displayChanged }
         return LibraryDrawing(drawing: studio.canvas.drawing, vectors: studio.vectors,

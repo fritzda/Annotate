@@ -203,6 +203,6 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
     private func sendDraft(_ stroke: LiveInkStroke?, epoch: UUID) {
         guard peerInkEpoch == epoch, let link = studio.link else { return }
         let command = LiveStudioCommand(kind: "studio.macDraft", epoch: epoch, stroke: stroke)
-        if let bytes = try? JSONEncoder().encode(command) { link.sendMacInkPreview(bytes) }
+        if let bytes = try? JSONEncoder().encode(command) { link.sendControlPreview(bytes) }
     }
 }

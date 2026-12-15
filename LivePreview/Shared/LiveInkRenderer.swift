@@ -3,6 +3,22 @@ import Foundation
 
 /// The Mac overlay, iPad vector layer and exported picture use top-left display coordinates.
 enum LiveInkRenderer {
+    static func laserBounds(at point: LiveInkPoint, size: CGSize) -> CGRect {
+        CGRect(x: point.x * size.width - 6, y: point.y * size.height - 6, width: 12, height: 12)
+    }
+
+    static func drawLaser(at point: LiveInkPoint, in context: CGContext, size: CGSize) {
+        let bounds = laserBounds(at: point, size: size)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(gray: 0, alpha: 0.55)
+        context.fillEllipse(in: bounds)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fillEllipse(in: bounds.insetBy(dx: 1, dy: 1))
+        context.setFillColor(red: 1, green: 0.12, blue: 0.16, alpha: 1)
+        context.fillEllipse(in: bounds.insetBy(dx: 2, dy: 2))
+    }
+
     static func draw(_ strokes: [LiveInkStroke], in context: CGContext, size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         context.saveGState()

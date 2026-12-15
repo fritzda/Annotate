@@ -39,7 +39,7 @@ final class StudioHover: NSObject, LiveStudioFeature {
         refresh()
     }
     func refresh() {
-        guard let position, studio.ready, studio.visible, studio.tool != .cursor else {
+        guard let position, studio.ready, studio.visible, studio.tool != .cursor, studio.tool != .laser else {
             ring.isHidden = true; return
         }
         let base = studio.cursorDiameter?(studio.tool) ?? 20

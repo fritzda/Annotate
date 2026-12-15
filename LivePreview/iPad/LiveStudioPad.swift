@@ -67,9 +67,13 @@ final class LiveStudioPad: ObservableObject {
             layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         }
         overlay.isUserInteractionEnabled = false
+        touchView.isOpaque = false
+        touchView.backgroundColor = .clear
         touchView.isMultipleTouchEnabled = true
         touchView.changed = { [weak self] phase, location, type in
-            self?.trackShape(phase: phase, location: location, type: type)
+            guard let self else { return }
+            if tool == .laser { feature(StudioLaser.self)?.track(phase, at: location, type: type) }
+            else { trackShape(phase: phase, location: location, type: type) }
         }
         controller.onVectorRestore = { [weak self] in self?.restoreVectors($0) }
         input.additionalStrokes = { [weak self] in self?.vectors ?? [] }
@@ -85,7 +89,10 @@ final class LiveStudioPad: ObservableObject {
     }
 
     func select(_ next: LiveStudioTool) {
-        if tool != next { cancelDraft() }
+        if tool != next {
+            touchView.cancelContact()
+            cancelDraft()
+        }
         tool = next
         if !tool.isPencilKit { controller.dismissNativePicker() }
         applyTool()
@@ -270,7 +277,9 @@ final class LiveStudioPad: ObservableObject {
     private func applyVisibility() {
         canvas.alpha = visible ? 1 : 0
         overlay.isHidden = !visible
-        touchView.isUserInteractionEnabled = ready && !replayingHistory && ((!tool.isPencilKit && visible) || tool == .cursor)
+        let acceptsTouch = ready && !replayingHistory && ((!tool.isPencilKit && visible) || tool == .cursor || tool == .laser)
+        if !acceptsTouch { touchView.cancelContact() }
+        touchView.isUserInteractionEnabled = acceptsTouch
         canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit && !replayingHistory
     }
 
@@ -457,7 +466,26 @@ final class StudioInkView: UIView {
 @MainActor
 final class StudioTouchView: UIView {
     var changed: ((UITouch.Phase, CGPoint, UITouch.TouchType) -> Void)?
+    var laserPoint: LiveInkPoint? {
+        didSet {
+            guard oldValue != laserPoint else { return }
+            for point in [oldValue, laserPoint].compactMap({ $0 }) {
+                setNeedsDisplay(LiveInkRenderer.laserBounds(at: point, size: bounds.size).insetBy(dx: -1, dy: -1))
+            }
+        }
+    }
+    override func draw(_ rect: CGRect) {
+        guard let laserPoint, let context = UIGraphicsGetCurrentContext() else { return }
+        LiveInkRenderer.drawLaser(at: laserPoint, in: context, size: bounds.size)
+    }
+
     private var primary: UITouch?
+    func cancelContact() {
+        guard let touch = primary else { return }
+        primary = nil
+        changed?(.cancelled, touch.location(in: self), touch.type)
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard primary == nil, let first = touches.first else { return }
         primary = first

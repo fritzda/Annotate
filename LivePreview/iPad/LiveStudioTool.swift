@@ -1,7 +1,7 @@
 import UIKit
 
 enum LiveStudioTool: String, CaseIterable, Codable {
-    case pen, marker, eraser, cursor
+    case pen, marker, eraser, cursor, laser
     case rectangle, filledRectangle, ellipse, filledEllipse, line, arrow, temporaryArrow
 
     var title: String {
@@ -10,6 +10,7 @@ enum LiveStudioTool: String, CaseIterable, Codable {
         case .marker: "Highlighter"
         case .eraser: "Eraser"
         case .cursor: "Mac cursor"
+        case .laser: "Laser pointer"
         case .rectangle: "Rectangle"
         case .filledRectangle: "Filled rectangle"
         case .ellipse: "Ellipse"
@@ -26,6 +27,7 @@ enum LiveStudioTool: String, CaseIterable, Codable {
         case .marker: "highlighter"
         case .eraser: "eraser"
         case .cursor: "cursorarrow"
+        case .laser: "scope"
         case .rectangle: "rectangle"
         case .filledRectangle: "rectangle.fill"
         case .ellipse: "circle"
@@ -40,7 +42,7 @@ enum LiveStudioTool: String, CaseIterable, Codable {
 
     var hasStrokeWidth: Bool {
         switch self {
-        case .filledRectangle, .filledEllipse, .eraser, .cursor: false
+        case .filledRectangle, .filledEllipse, .eraser, .cursor, .laser: false
         default: true
         }
     }
