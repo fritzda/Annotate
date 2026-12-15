@@ -128,12 +128,13 @@ private final class LinkLoopback {
         tablet?.onMessage = { _, _ in fail("Unexpected extra picture") }
         mac?.onClose = { _ in fail("The idle Mac disconnected before its heartbeat test") }
         tablet?.onClose = { _ in fail("The idle tablet disconnected before its heartbeat test") }
-        var expected: [(UInt8, Data)] = [(7, Data([1])), (2, Data([3])), (7, Data([4])), (2, Data([5])), (2, Data([6])), (2, Data([8]))]
+        var expected: [(UInt8, Data)] = [(7, Data([1])), (2, Data([3])), (7, Data([4])), (2, Data([5])), (2, Data([6])), (2, Data([8])),
+                                         (7, Data([9])), (7, Data([11])), (7, Data([12])), (7, Data([13]))]
         mac?.onMessage = { [self] type, data in
             guard let next = expected.first, next.0 == type, next.1 == data else { fail("Control crossed an ink update") }
             expected.removeFirst()
             guard expected.isEmpty else { return }
-            print("PASS ordered controls fence pending ink replacements")
+            print("PASS ordered controls fence pending ink and laser positions before release and the next touch")
             mac?.onMessage = { [self] type, data in
                 guard type == 2, data == Data([0x42]) else { fail("Unexpected extra ink") }
                 print("PASS idle peers remained connected beyond the silence deadline")
@@ -151,6 +152,11 @@ private final class LinkLoopback {
         tablet?.sendInkCommit(Data([6]))
         tablet?.sendLatest(type: 2, data: Data([7]))
         tablet?.sendLatest(type: 2, data: Data([8]))
+        tablet?.sendControl(Data([9]))          // touch-down
+        tablet?.sendControlPreview(Data([10]))
+        tablet?.sendControlPreview(Data([11]))
+        tablet?.sendControl(Data([12]))         // lift
+        tablet?.sendControl(Data([13]))         // next touch
     }
 
     private func disconnectTablet() {

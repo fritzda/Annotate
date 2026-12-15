@@ -52,6 +52,12 @@ final class LiveMacInk {
         refresh()
     }
 
+    func showLaser(_ point: LiveInkPoint?) {
+        let wasVisible = ink.laserPoint != nil
+        ink.laserPoint = point
+        if wasVisible != (point != nil) { updateWindow() }
+    }
+
     func setVisible(_ value: Bool) {
         if !value { ink.cancelEditing() }
         visible = value
@@ -60,8 +66,14 @@ final class LiveMacInk {
 
     private func refresh() {
         ink.snapshot = LiveInk(strokes: committed.strokes + [draft, localDraft].compactMap { $0 })
+        ink.annotationsVisible = visible
+        updateWindow()
+    }
+
+    private func updateWindow() {
         window.ignoresMouseEvents = !visible || ink.onEdit == nil
-        if !visible || (ink.snapshot.strokes.isEmpty && ink.onEdit == nil) { window.orderOut(nil) }
+        let needsInk = visible && (!ink.snapshot.strokes.isEmpty || ink.onEdit != nil)
+        if !needsInk && ink.laserPoint == nil { window.orderOut(nil) }
         else if !window.isVisible { window.orderFrontRegardless() }
     }
 
@@ -71,6 +83,7 @@ final class LiveMacInk {
         committed = LiveInk(strokes: [])
         draft = nil
         localDraft = nil
+        ink.laserPoint = nil
         refresh()
     }
 
@@ -95,16 +108,70 @@ final class LiveMacInk {
             onEdit?(phase, normalized)
         }
         var snapshot = LiveInk(strokes: []) { didSet { needsDisplay = true } }
+        var annotationsVisible = true
+        var laserPoint: LiveInkPoint? {
+            didSet {
+                guard laserPoint != oldValue else { return }
+                for point in [oldValue, laserPoint].compactMap({ $0 }) {
+                    setNeedsDisplay(LiveInkRenderer.laserBounds(at: point, size: bounds.size).insetBy(dx: -1, dy: -1))
+                }
+            }
+        }
         override var isOpaque: Bool { false }
         override var isFlipped: Bool { true }
 
         override func draw(_ dirtyRect: NSRect) {
             // The window server hit-tests transparent windows by their painted shape.
             // One alpha unit keeps the entire editing surface available for mouse-down.
-            (onEdit == nil ? NSColor.clear : NSColor.black.withAlphaComponent(1 / 255)).setFill()
+            (onEdit == nil || !annotationsVisible ? NSColor.clear : NSColor.black.withAlphaComponent(1 / 255)).setFill()
             dirtyRect.fill(using: .copy)
             guard let graphics = NSGraphicsContext.current?.cgContext else { return }
-            LiveInkRenderer.draw(snapshot.strokes, in: graphics, size: bounds.size)
+            if annotationsVisible { LiveInkRenderer.draw(snapshot.strokes, in: graphics, size: bounds.size) }
+            if let laserPoint { LiveInkRenderer.drawLaser(at: laserPoint, in: graphics, size: bounds.size) }
         }
+    }
+}
+
+/// Only an explicit touch-down can light the dot. Late motion cannot re-arm a released or expired contact.
+@MainActor
+final class LiveLaserPointer {
+    private let show: (LiveInkPoint?) -> Void
+    private var epoch: UUID?
+    private var sequence: UInt64 = 0
+    private var deadline: ContinuousClock.Instant?
+    private var expiry: Task<Void, Never>?
+
+    init(show: @escaping (LiveInkPoint?) -> Void) { self.show = show }
+
+    func bind(to epoch: UUID?) {
+        guard self.epoch != epoch else { return }
+        clear()
+        self.epoch = epoch
+        sequence = 0
+    }
+
+    func receive(_ update: LiveLaserUpdate, epoch: UUID) {
+        guard self.epoch == epoch, update.isValid, update.sequence > sequence else { return }
+        sequence = update.sequence
+        let now = ContinuousClock.now
+        if let deadline, now >= deadline { clear() }
+        if update.phase == .end { clear(); return }
+        guard update.phase == .begin || deadline != nil, let point = update.point else { return }
+        show(point)
+        deadline = now + .seconds(1)
+        guard expiry == nil else { return }
+        expiry = Task { [weak self] in
+            while let deadline = self?.deadline {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                if self?.deadline == deadline { self?.clear(); return }
+            }
+        }
+    }
+
+    private func clear() {
+        expiry?.cancel()
+        expiry = nil
+        if deadline != nil { show(nil) }
+        deadline = nil
     }
 }

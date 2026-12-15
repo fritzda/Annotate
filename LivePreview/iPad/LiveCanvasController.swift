@@ -99,9 +99,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         return playback.phase == .unavailable ? "Live · \(display.name)" : display.name
     }
 
-    func sendFeatureControl(_ bytes: Data) {
+    func sendFeatureControl(_ bytes: Data, preview: Bool = false) {
         guard displayReady, activeDisplayEpoch != nil, !inBackground, !obscured else { return }
-        link?.sendControl(bytes)
+        if preview { link?.sendControlPreview(bytes) }
+        else { link?.sendControl(bytes) }
     }
 
     func positionSettings(in toolbar: StudioToolbarContents?) {
@@ -261,6 +262,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     @objc private func obscure() {
         guard !obscured else { return }
+        studio?.touchView.cancelContact()
         routeCandidate.cancel()
         obscured = true
         surface.isHidden = true
@@ -812,8 +814,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
 }
 
-private extension LiveCanvasController {
-    func updateDisplayMenu() {
+extension LiveCanvasController {
+    private func updateDisplayMenu() {
         let rows = selection.catalog
         displayButton.isHidden = rows.isEmpty
         displayButton.isEnabled = link != nil && selection.lastEpoch != nil && selection.pending == nil
@@ -829,7 +831,7 @@ private extension LiveCanvasController {
         })
     }
 
-    func selectDisplay(_ id: UUID) {
+    private func selectDisplay(_ id: UUID) {
         guard link != nil, !inBackground, !obscured, selection.pending == nil, selection.active?.id != id,
               selection.catalog.contains(where: { $0.id == id }) else { return }
         let previous = selection.active
@@ -907,7 +909,8 @@ private extension LiveCanvasController {
         }
     }
 
-    func fenceDisplay(_ previous: LiveDisplayDescriptor?) {
+    private func fenceDisplay(_ previous: LiveDisplayDescriptor?) {
+        studio?.touchView.cancelContact()
         if displayReady, let previous {
             drawings.remember(previous.documentID, input: input, size: surface.canvas.bounds.size)
         }
@@ -924,13 +927,13 @@ private extension LiveCanvasController {
         surface.canvas.drawingGestureRecognizer.isEnabled = true
     }
 
-    func resetDisplayConnection() {
+    private func resetDisplayConnection() {
         let previous = selection.active
         selection = LivePadDisplaySelection()
         fenceDisplay(previous)
     }
 
-    func recoverTransport() {
+    private func recoverTransport() {
         routeCandidate.cancel()
         guard UIApplication.shared.isProtectedDataAvailable, authorization?.ticket != nil,
               let deadline = authorization?.pause(), authorization?.hasExpired() == false else {

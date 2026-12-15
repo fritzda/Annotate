@@ -205,9 +205,9 @@ final class LiveLink {
         enqueue(type: 7, data: data, ordered: true)
     }
 
-    /// Mac cursor motion while drawing can be replaced until the next committed command.
-    func sendMacInkPreview(_ data: Data) {
-        guard role == .mac, !closed, ending == nil, Self.valid(data.count, type: 7, sender: role) else { return }
+    /// Laser positions and Mac ink previews can be replaced up to the next ordered command.
+    func sendControlPreview(_ data: Data) {
+        guard !closed, ending == nil, Self.valid(data.count, type: 7, sender: role) else { return }
         enqueue(type: 7, data: data, ordered: false)
     }
 

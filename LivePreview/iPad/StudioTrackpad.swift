@@ -73,7 +73,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         let wasCursor = activeTool == .cursor
         let sameEpoch = epoch == studio.controller.activeDisplayEpoch
         let currentPicture = studio.controller.cursorVideoStatus == nil
-        let enabled = sameEpoch && currentPicture && studio.ready && studio.showsDesktop && grant != nil &&
+        let enabled = sameEpoch && currentPicture && studio.ready && studio.showsDesktop && studio.tool != .laser && grant != nil &&
             (studio.tool == .cursor || always.value)
         if !sameEpoch || activeTool != studio.tool || isAlways != always.value || !enabled && recognizer.isEnabled {
             invalidateTouches()
@@ -88,7 +88,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
             requestedEpoch = nil
             epoch = studio.controller.activeDisplayEpoch
         }
-        if currentPicture, studio.ready, studio.showsDesktop, let epoch, grant == nil, requestedEpoch != epoch,
+        if currentPicture, studio.ready, studio.showsDesktop, studio.tool != .laser, let epoch, grant == nil, requestedEpoch != epoch,
            studio.tool == .cursor || always.value && (!isAlways || resumeDrawingGestures) {
             resumeDrawingGestures = false
             requestedEpoch = epoch
