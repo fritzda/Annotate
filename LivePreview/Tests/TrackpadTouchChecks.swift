@@ -57,6 +57,8 @@ private enum TrackpadTouchChecks {
         feature.refresh()
         let recognizer = studio.board.gestureRecognizers!.compactMap { $0 as? StudioTrackpadRecognizer }.first!
         precondition(studio.controls.map(\.kind) == ["studio.trackpadRequest"] && !recognizer.isEnabled)
+        precondition(studio.controller.status?.contains(TrackpadAccessStatus.reviewMenuTitle) == true)
+        precondition(studio.controller.status?.contains("Show Annotate Live") == true)
         let epoch = studio.controller.activeDisplayEpoch!, encoder = JSONEncoder()
         let waiting = try encoder.encode(TrackpadAccessStatus.accessibility)
         precondition(feature.receive(LiveStudioCommand(kind: "studio.trackpadGrant", epoch: epoch,

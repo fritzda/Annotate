@@ -233,7 +233,12 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 #endif
     }
 
-    @objc private func reveal() { window.makeKeyAndOrderFront(nil); NSApp.activate() }
+    @objc func reveal() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.attachedSheet?.makeKey()
+    }
     @objc private func stopButton() { finish("Sharing stopped on the Mac.") }
     @objc private func systemStopping(_ notification: Notification) {
         pairing.stop()

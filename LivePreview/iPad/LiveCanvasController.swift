@@ -126,6 +126,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     func showCursorStatus(_ message: String?) {
         guard displayReady else { return }
+        statusLabel.numberOfLines = message == nil ? 1 : 0
         statusLabel.text = message ?? liveStatus
     }
 

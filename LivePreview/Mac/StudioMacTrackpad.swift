@@ -60,8 +60,11 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let pending = item.tag == 0 ? requestSheet : nil
+        item.representedObject = pending
         let active = activeScope == item.tag || waitingForPermission && item.tag == 0
-        if waitingForPermission && item.tag == 0 { item.title = "Cancel iPad Cursor Request" }
+        if pending != nil { item.title = TrackpadAccessStatus.reviewMenuTitle }
+        else if waitingForPermission && item.tag == 0 { item.title = "Cancel iPad Cursor Request" }
         else if active { item.title = "Stop iPad Cursor in " + (target?.name ?? "") }
         else { item.title = item.tag == 0 ? "Allow iPad Cursor on Shared Display" : "Allow iPad Cursor in Frontmost Window" }
         item.state = active ? .on : .off
@@ -69,9 +72,18 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
     }
 
     @objc private func toggleSharedDisplay() { toggleScope(0) }
-    @objc private func toggle(_ sender: NSMenuItem) { toggleScope(sender.tag) }
+    @objc private func toggle(_ sender: NSMenuItem) {
+        // A menu opened for Review can outlive the sheet, even within the same display epoch.
+        if let reviewed = sender.representedObject as? NSAlert, reviewed !== requestSheet { return }
+        toggleScope(sender.tag)
+    }
 
     private func toggleScope(_ scope: Int) {
+        if scope == 0, requestSheet != nil {
+            guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch, requestEpoch == epoch else { return }
+            studio.host.reveal()
+            return
+        }
         let ending = activeScope == scope || scope == 0 && waitingForPermission
         dismissRequest()
         disarm()

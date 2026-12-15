@@ -9,7 +9,9 @@ final class LiveStudioMac {
         let activeScreen = NSScreen.screens.first
         let cursorPeerName: String? = "Fixture iPad"
         var cursorDisplayEpoch: UUID?
+        private(set) var windowReveals = 0
         init() { cursorDisplayEpoch = activeDisplayEpoch }
+        func reveal() { windowReveals += 1 }
     }
     let host = Host()
     let link: Bool? = true
@@ -84,13 +86,25 @@ private enum TrackpadFreezeChecks {
 
         cursor.displayChanged()
         precondition(cursor.receive(request) && cursor.receive(request) && sheets.count == 1 && grants().isEmpty)
+        let review = cursor.menuItems().first { $0.tag == 0 }!
+        precondition(cursor.validateMenuItem(review) && review.title == "Review iPad Cursor Request…",
+                     "A pending sheet must be findable from the Mac status menu during a fullscreen show")
+        precondition(host.windowReveals == 0, "Repeated iPad requests must leave the foreground app alone")
+        NSApp.sendAction(review.action!, to: review.target, from: review)
+        precondition(host.windowReveals == 1 && sheets.count == 1 && grants().isEmpty && permissionRequests == 0,
+                     "Local Review must reveal the existing Mac decision without granting control")
         freeze()
+        NSApp.sendAction(review.action!, to: review.target, from: review)
+        precondition(host.windowReveals == 1 && grants().isEmpty)
         answer(0)
         precondition(host.activeDisplayEpoch == epoch && !cursor.displayButton.isEnabled && grants().isEmpty && permissionRequests == 0)
         precondition(cursor.receive(request) && sheets.count == 1 && grants().isEmpty)
 
         resume()
         precondition(cursor.receive(request) && sheets.count == 2)
+        NSApp.sendAction(review.action!, to: review.target, from: review)
+        precondition(host.windowReveals == 1 && grants().isEmpty && permissionRequests == 0,
+                     "An old Review command must not act on a replacement request for the same display")
         answer(1)
         precondition(permissionRequests == 1 && cursor.displayButton.state == .on && grants().isEmpty)
         freeze()
