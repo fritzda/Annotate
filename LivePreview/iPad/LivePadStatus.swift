@@ -77,6 +77,7 @@ final class LivePadStatus {
         var challenge: ChallengeDiagnostics?
         var receivedFrames = 0
         var videoMode: String?
+        var mediaRoute: String?
         var bluetoothControl: LiveBluetoothTraffic?
         var bluetoothStage: String?
         var bluetoothInkPreviewRoundTripMs: Int?

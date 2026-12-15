@@ -17,6 +17,8 @@ final class LiveListener {
     private var bluetoothLease: UUID?
     private var phase = Phase.idle
     var hasStopped: Bool { phase == .stopped }
+    var isPreparingOffer: Bool { phase == .starting }
+    var hasResumeTicket: Bool { phase == .paused || phase == .resumeHandshake }
     private var listenerReady = false
     private var registered = false
     private var credential: ProbeInvitation?
@@ -162,8 +164,15 @@ final class LiveListener {
         }
     }
 
+    /// A duplicate authenticated setup request may recover a lost setup reply without rotating its bearer ticket.
+    func reusableOfferForRememberedPeer() -> ProbeInvitation? {
+        guard allowsRememberedReturn?() == true, phase == .offered, offerIsOpen() else { return nil }
+        return credential
+    }
+
     /// Called only after the dedicated pairing channel authenticated the remembered iPad.
     func invitationForRememberedPeer() -> ProbeInvitation? {
+        if requiresRememberedRequest, let existing = reusableOfferForRememberedPeer() { return existing }
         guard allowsRememberedReturn?() == true, phase == .offered || phase == .paused || phase == .remembered,
               let port = listener.port else { return nil }
         let fresh = nextInvitation(port: clientPort(port))

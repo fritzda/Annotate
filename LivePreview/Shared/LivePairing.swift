@@ -101,12 +101,22 @@ struct LivePairGreeting: Codable {
 struct LivePairOffer: Codable {
     let runID: UUID?
     let invitation: String?
+    var automatic: Bool? = nil
+    var unavailableLane: LiveSetupLane? = nil
     static let waiting = Self(runID: nil, invitation: nil)
 }
 
 struct LivePairRequest: Codable {
     let askToShare: Bool
     let stoppedRun: UUID?
+    var routeHint: LivePairRouteHint? = nil
+
+    /// The Mac knows which listener carried the authenticated request, including requests from older clients.
+    func received(on lane: LiveSetupLane) -> Self {
+        Self(askToShare: askToShare, stoppedRun: stoppedRun,
+             routeHint: LivePairRouteHint(lane: lane, session: routeHint?.session,
+                                          failedRun: routeHint?.failedRun, failed: routeHint?.failed ?? []))
+    }
 }
 
 /// Both peers send a binding, hiding commitment before either opens its public key and random nonce.
@@ -214,5 +224,95 @@ struct LivePairAttempts {
         guard recent.count < 3 else { return false }
         recent.append(now)
         return true
+    }
+}
+
+/// The Mac binds the setup lane to its listener after authenticating the iPad.
+enum LiveSetupLane: String, Codable, CaseIterable {
+    case cable, wifi, bluetooth
+
+    var paths: [LiveMediaRoute] {
+        switch self {
+        case .cable: [.cable]
+        case .wifi: [.local, .nearby]
+        case .bluetooth: [.bluetooth]
+        }
+    }
+
+    var priority: Int { paths[0].priority }
+}
+
+enum LiveMediaRoute: String, Codable, CaseIterable {
+    case cable, local, nearby, bluetooth
+
+    var priority: Int {
+        switch self {
+        case .cable: 0
+        case .local, .nearby: 1
+        case .bluetooth: 2
+        }
+    }
+
+    init(_ invitation: ProbeInvitation) {
+        switch invitation.destination {
+        case .address: self = .local
+        case .bonjour: self = .nearby
+        case .cable: self = .cable
+        case .bluetooth: self = .bluetooth
+        }
+    }
+}
+
+struct LivePairRouteHint: Codable {
+    let lane: LiveSetupLane
+    let session: UUID?
+    let failedRun: UUID?
+    let failed: [LiveMediaRoute]
+
+    func choices(for run: UUID, suppressed: Set<LiveMediaRoute>, cableAvailable: Bool) -> [LiveMediaRoute] {
+        let unavailable = suppressed.union(run == failedRun ? Set(failed) : [])
+        return lane.paths.filter { !unavailable.contains($0) && ($0 != .cable || cableAvailable) }
+    }
+}
+
+/// Protect a single initial proof from overlapping authenticated setup requests.
+struct LivePendingRouteOffer {
+    enum Decision { case proceed, wait, reuse }
+    let run: UUID
+    let path: LiveMediaRoute
+    let issued: Bool
+    let deadline: ContinuousClock.Instant
+
+    init(run: UUID, path: LiveMediaRoute, issued: Bool, now: ContinuousClock.Instant = .now) {
+        self.run = run
+        self.path = path
+        self.issued = issued
+        deadline = now.advanced(by: .seconds(issued ? 30 : 12))
+    }
+
+    func decision(for preferred: LiveMediaRoute, in id: UUID, now: ContinuousClock.Instant = .now) -> Decision {
+        guard run == id, now < deadline else { return .proceed }
+        if preferred == path { return issued ? .reuse : .proceed }
+        return !issued && preferred.priority < path.priority ? .proceed : .wait
+    }
+
+    func reportedFailed(by hint: LivePairRouteHint) -> Bool {
+        hint.failedRun == run && hint.failed.contains(path)
+    }
+}
+
+/// A broken route may recover; suppress repeated failed dials only for this share.
+struct LiveRouteFailures {
+    private(set) var run: UUID?
+    private var retry = [LiveMediaRoute: ContinuousClock.Instant]()
+
+    mutating func record(_ path: LiveMediaRoute, run: UUID, now: ContinuousClock.Instant = .now) {
+        if self.run != run { retry.removeAll(); self.run = run }
+        retry[path] = now.advanced(by: .seconds(path == .bluetooth ? 60 : 20))
+    }
+
+    func suppressed(for id: UUID?, now: ContinuousClock.Instant = .now) -> Set<LiveMediaRoute> {
+        guard run == id else { return [] }
+        return Set(retry.compactMap { path, deadline in deadline > now ? path : nil })
     }
 }

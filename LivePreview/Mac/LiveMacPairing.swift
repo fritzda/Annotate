@@ -23,8 +23,7 @@ final class LiveMacPairing: NSObject {
     private var cableOffered = false
     private var bluetoothSelected = false
     private var bluetoothLease: UUID?
-    private var directListener: NWListener?
-    private var directPort: NWEndpoint.Port?
+    private var directListeners = [LiveSetupLane: NWListener]()
     private var wifiUnavailable = false
     private var bluetoothNotice: String?
     private var sockets = [UUID: NWConnection]()
@@ -155,7 +154,7 @@ final class LiveMacPairing: NSObject {
             }
             socket.newConnectionHandler = { [weak self, weak socket] connection in MainActor.assumeIsolated {
                 guard let self, let socket, self.listener === socket else { connection.cancel(); return }
-                self.accept(connection)
+                self.accept(connection, on: .wifi)
             } }
             refresh()
             socket.start(queue: .main)
@@ -166,54 +165,46 @@ final class LiveMacPairing: NSObject {
     }
 
     private func updateDirect() {
-        guard (cableSelected && LiveMacCableTransport.isAvailable) || bluetoothSelected else { stopDirect(); return }
-        if directListener != nil { updateDirectOffers(); return }
+        updateDirect(.cable, enabled: cableSelected && LiveMacCableTransport.isAvailable)
+        updateDirect(.bluetooth, enabled: bluetoothSelected)
+    }
+
+    /// Each relay has its own loopback destination so the incoming setup route survives older wire formats.
+    private func updateDirect(_ lane: LiveSetupLane, enabled: Bool) {
+        guard enabled else { stopDirect(lane); return }
+        guard directListeners[lane] == nil else { return }
         do {
             let socket = try LiveCableIO.localListener(.any)
-            directListener = socket
+            directListeners[lane] = socket
             socket.stateUpdateHandler = { [weak self, weak socket] state in MainActor.assumeIsolated {
-                guard let self, let socket, self.directListener === socket else { return }
+                guard let self, let socket, self.directListeners[lane] === socket else { return }
                 switch state {
                 case .ready:
-                    if let port = socket.port {
-                        self.directPort = port
-                        self.updateDirectOffers()
-                        self.updateRouteStatus()
+                    guard let port = socket.port else { return }
+                    if lane == .cable {
+                        self.cableOffered = true
+                        self.cable.startPairing(sessionID: self.instance, port: port)
+                    } else {
+                        self.bluetoothLease = LiveMacBluetoothTransport.shared.offer(.pairing, instance: self.instance, port: port) {
+                            [weak self] message in self?.bluetoothNotice = message; self?.updateRouteStatus()
+                        }
                     }
+                    self.updateRouteStatus()
                 case .failed(let error), .waiting(let error):
-                    self.stopDirect()
+                    self.stopDirect(lane)
                     self.routeStatus.isHidden = false
                     self.routeStatus.stringValue = "Direct pairing is unavailable: \(error.localizedDescription)"
                 default: break
                 }
             } }
             socket.newConnectionHandler = { [weak self, weak socket] connection in MainActor.assumeIsolated {
-                guard let self, let socket, self.directListener === socket else { connection.cancel(); return }
-                self.accept(connection)
+                guard let self, let socket, self.directListeners[lane] === socket else { connection.cancel(); return }
+                self.accept(connection, on: lane)
             } }
             socket.start(queue: .main)
         } catch {
             routeStatus.isHidden = false
             routeStatus.stringValue = "Direct pairing is unavailable: \(error.localizedDescription)"
-        }
-    }
-
-    private func updateDirectOffers() {
-        if cableSelected, LiveMacCableTransport.isAvailable, let port = directPort, !cableOffered {
-            cableOffered = true
-            cable.startPairing(sessionID: instance, port: port)
-        } else if !cableSelected && cableOffered {
-            cableOffered = false
-            cable.stop()
-        }
-        if bluetoothSelected, let port = directPort, bluetoothLease == nil {
-            bluetoothLease = LiveMacBluetoothTransport.shared.offer(.pairing, instance: instance, port: port) { [weak self] message in
-                self?.bluetoothNotice = message
-                self?.updateRouteStatus()
-            }
-        } else if !bluetoothSelected, let lease = bluetoothLease {
-            LiveMacBluetoothTransport.shared.release(lease)
-            bluetoothLease = nil
         }
     }
 
@@ -233,11 +224,19 @@ final class LiveMacPairing: NSObject {
     }
 
     private func stopDirect() {
-        cable.stop()
-        cableOffered = false
-        if let lease = bluetoothLease { LiveMacBluetoothTransport.shared.release(lease); bluetoothLease = nil }
-        directListener?.cancel(); directListener = nil
-        directPort = nil
+        stopDirect(.cable)
+        stopDirect(.bluetooth)
+    }
+
+    private func stopDirect(_ lane: LiveSetupLane) {
+        directListeners.removeValue(forKey: lane)?.cancel()
+        if lane == .cable, cableOffered {
+            cable.stop()
+            cableOffered = false
+        } else if lane == .bluetooth, let lease = bluetoothLease {
+            LiveMacBluetoothTransport.shared.release(lease)
+            bluetoothLease = nil
+        }
     }
 
     private var beacon: LivePairBeacon {
@@ -333,7 +332,7 @@ final class LiveMacPairing: NSObject {
         refresh()
     }
 
-    private func accept(_ connection: NWConnection) {
+    private func accept(_ connection: NWConnection, on lane: LiveSetupLane) {
         guard Self.unlocked, canUseStore, peer != nil || enrollment.isOpen(), sockets.count < 8 else {
             connection.cancel(); return
         }
@@ -365,7 +364,7 @@ final class LiveMacPairing: NSObject {
                     guard let peer else { return }
                     try await LivePairProtocol.answer(on: connection, payload: bytes, peer: peer, greeting: greeting) { request in
                         guard self.sockets[id] != nil, self.peer == peer, Self.unlocked else { return .waiting }
-                        return self.onRequest?(request) ?? .waiting
+                        return self.onRequest?(request.received(on: lane)) ?? .waiting
                     }
                 case .enroll:
                     guard bytes.count == 32, peer == nil, enrollID == nil, enrollment.isOpen(), attempts.allow() else { return }

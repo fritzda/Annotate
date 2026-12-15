@@ -18,10 +18,28 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         // A full-screen connection sheet can detach its presenting canvas from the window.
         let scene = owningScene ?? viewIfLoaded?.window?.windowScene
         return authorization == nil && !inBackground && !obscured && scene?.activationState == .foregroundActive
+    }, session: { [weak self] in
+        guard let self, !inBackground, !obscured, authorization != nil, let raw = report?.record.runID,
+              let run = UUID(uuidString: raw), let route = connectedRoute else { return nil }
+        return LivePadRouteActivity(run: run, route: route, live: link != nil && report?.record.authenticated == true)
     }, status: { [weak self] message in self?.statusLabel.text = message }, revoked: { [weak self] in
         self?.finish(state: "stopped", message: "Mac forgotten", reason: "forgotten")
     }, receive: { [weak self] run, invitation in
-        guard let self, authorization == nil else { return }
+        guard let self else { return }
+        if authorization != nil {
+            // An authenticated pairing response can recover a failed route within the
+            // same sharing session. A live link owns its make-before-break handoffs.
+            guard report?.record.runID == run.uuidString, link == nil, closingPause == nil,
+                  authorization?.deadline != nil, authorization?.hasExpired() == false,
+                  authorization?.redirect(to: invitation) == true else { return }
+            sessionID = nil
+            challenge?.cancel()
+            challenge = nil
+            retry?.cancel()
+            retry = nil
+            resumeIfReady()
+            return
+        }
         report = LivePadStatus(runID: run.uuidString)
         authorization = LivePadResume(invitation)
         connect(invitation, resuming: false)
@@ -40,6 +58,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     }()
     private var sessionID: UUID?
     private var authorization: LivePadResume?
+    private let routeCandidate = LivePadRouteCandidate()
+    private var connectedRoute: LiveMediaRoute?
     private var resumeTimeout: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     private var closingPause: UUID?
@@ -226,6 +246,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     @objc private func obscure() {
         guard !obscured else { return }
+        routeCandidate.cancel()
         obscured = true
         surface.isHidden = true
         picker.setVisible(false, forFirstResponder: surface.canvas)
@@ -238,6 +259,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         guard !inBackground else { return }
         inBackground = true
         pairing.background()
+        routeCandidate.cancel()
         guard authorization != nil, let report else { return }
         guard UIApplication.shared.isProtectedDataAvailable else { locked(); return }
         if sessionID != nil || closingPause != nil { allowPauseFlush() }
@@ -379,68 +401,11 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         updateControls()
         let peer = LiveLink.connect(invitation: invitation, onReady: { [weak self] connection in
             guard let self, sessionID == id else { connection.stop(); return }
-            guard authorization?.hasExpired() == false, UIApplication.shared.isProtectedDataAvailable else {
-                connection.end(.stop)
-                if !UIApplication.shared.isProtectedDataAvailable { locked() } else { expired() }
-                return
-            }
-            authorization?.authenticated(using: invitation)
-            challenge = nil
-            link = connection
-            if resuming { report?.record.resumeCount += 1 }
-            if !inBackground, !awaitingPauseTicket {
-                authorization?.returned()
-                resumeTimeout?.cancel()
-                resumeTimeout = nil
-            }
-            report?.record.authenticated = !inBackground
-            if invitation.usesBluetooth {
-                report?.record.bluetoothStage = "Connected over Bluetooth"
-                connection.onRadioReceipt = { [weak self] duration in
-                    guard let self, sessionID == id else { return }
-                    report?.record.bluetoothInkPreviewRoundTripMs = duration
-                    report?.save()
-                }
-            }
-            report?.record.phase = awaitingPauseTicket ? "waitingForPauseTicket" : "waitingForVideo"
-            report?.save(immediately: true)
-            if !awaitingPauseTicket { statusLabel.text = "Waiting for video…" }
-            connection.onResumeInvitation = { [weak self] next in
-                guard let self, sessionID == id else { return }
-                guard authorization?.accept(next) == true else {
-                    finish(state: "failed", message: "Invalid resume invitation", reason: "resumeInvitation")
-                    return
-                }
-                if awaitingPauseTicket { pauseConnection() }
-            }
-            connection.onMessage = { [weak self] type, bytes in
-                guard let self, sessionID == id, !inBackground, !awaitingPauseTicket else { return }
-                if type == 7 {
-                    do { try receiveControl(bytes) }
-                    catch { finish(state: "failed", message: "Invalid Mac control message", reason: "control") }
-                } else if type == 1 {
-                    guard playback.mayDecode else { return }
-                    if selection.lastEpoch == nil, selection.catalog.isEmpty {
-                        finish(state: "failed", message: "Update Annotate Live on your Mac to share a display.",
-                               reason: "displayProtocol")
-                        return
-                    }
-                    guard let packet = LiveDisplayPacket.unwrap(bytes), selection.accepts(packet.epoch) else { return }
-                    report?.record.receivedFrames += 1
-                    report?.save()
-                    pendingVideo = packet.payload
-                    decodeNext(id: id)
-                }
-            }
-            connection.onClose = { [weak self] _ in
-                guard let self, sessionID == id else { return }
-                recoverTransport()
-            }
-            connection.startReading()
+            install(connection, invitation: invitation, id: id, resuming: resuming)
         }, onError: { [weak self] reason in
             guard let self, sessionID == id else { return }
             let failure = challenge?.diagnostics.failure
-            if invitation.usesBluetooth { pairing.bluetoothFailed(run: report?.record.runID) }
+            pairing.mediaFailed(invitation, run: report?.record.runID)
             if resuming, isTransient(failure), authorization?.hasExpired() == false {
                 sessionID = nil
                 challenge = nil
@@ -461,6 +426,109 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
         report?.record.challenge = peer.diagnostics
         report?.save(immediately: true)
+    }
+
+    private func install(_ connection: LiveLink, invitation: ProbeInvitation, id: UUID, resuming: Bool, hasTicket: Bool = false) {
+        guard authorization?.hasExpired() == false, UIApplication.shared.isProtectedDataAvailable else {
+            connection.end(.stop)
+            if !UIApplication.shared.isProtectedDataAvailable { locked() } else { expired() }
+            return
+        }
+        if !hasTicket { authorization?.authenticated(using: invitation) }
+        connectedRoute = LiveMediaRoute(invitation)
+        pairing.finishedOffer(run: report?.record.runID)
+        report?.record.mediaRoute = connectedRoute?.rawValue
+        report?.record.bluetoothControl = invitation.usesBluetooth ? LiveBluetoothTraffic() : nil
+        report?.record.bluetoothInkPreviewRoundTripMs = nil
+        if !invitation.usesBluetooth { report?.record.bluetoothStage = nil }
+        challenge = nil
+        link = connection
+        if resuming { report?.record.resumeCount += 1 }
+        if !inBackground, !awaitingPauseTicket {
+            authorization?.returned()
+            resumeTimeout?.cancel()
+            resumeTimeout = nil
+        }
+        report?.record.authenticated = !inBackground
+        if invitation.usesBluetooth {
+            report?.record.bluetoothStage = "Connected over Bluetooth"
+            connection.onRadioReceipt = { [weak self] duration in
+                guard let self, sessionID == id else { return }
+                report?.record.bluetoothInkPreviewRoundTripMs = duration
+                report?.save()
+            }
+        }
+        report?.record.phase = awaitingPauseTicket ? "waitingForPauseTicket" : "waitingForVideo"
+        report?.save(immediately: true)
+        if !awaitingPauseTicket { statusLabel.text = "Waiting for video…" }
+        connection.onResumeInvitation = { [weak self] next in
+            guard let self, sessionID == id else { return }
+            guard authorization?.accept(next) == true else {
+                finish(state: "failed", message: "Invalid resume invitation", reason: "resumeInvitation")
+                return
+            }
+            if awaitingPauseTicket { pauseConnection() }
+        }
+        connection.onMessage = { [weak self] type, bytes in
+            guard let self, sessionID == id, !inBackground, !awaitingPauseTicket else { return }
+            if type == 7 {
+                do { try receiveControl(bytes) }
+                catch { finish(state: "failed", message: "Invalid Mac control message", reason: "control") }
+            } else if type == 1 {
+                guard playback.mayDecode else { return }
+                if selection.lastEpoch == nil, selection.catalog.isEmpty {
+                    finish(state: "failed", message: "Update Annotate Live on your Mac to share a display.",
+                           reason: "displayProtocol")
+                    return
+                }
+                guard let packet = LiveDisplayPacket.unwrap(bytes), selection.accepts(packet.epoch) else { return }
+                report?.record.receivedFrames += 1
+                report?.save()
+                pendingVideo = packet.payload
+                decodeNext(id: id)
+            }
+        }
+        connection.onClose = { [weak self] _ in
+            guard let self, sessionID == id else { return }
+            recoverTransport()
+        }
+        connection.startReading()
+    }
+
+    /// A replacement first authenticates beside the existing link. Only then fence this
+    /// display epoch and flush the final drawing ahead of Pause on its original transport.
+    private func stageRoute(_ invitation: ProbeInvitation, proposal: UUID?) {
+        guard let original = link, let oldID = sessionID, let authorization else { return }
+        let decline = { [weak self, weak original] in
+            guard let self, let original, link === original, sessionID == oldID else { return }
+            if let proposal, let answer = try? LiveRouteHandoff.declined(proposal) { original.sendControl(answer) }
+        }
+        guard !inBackground, !obscured, UIApplication.shared.isProtectedDataAvailable else { decline(); return }
+        let failed = { [weak self] in
+            if let self, sessionID == oldID { pairing.mediaFailed(invitation, run: report?.record.runID) }
+            decline()
+        }
+        do {
+            try routeCandidate.start(invitation, using: authorization) { [weak self, weak original] next, proven in
+                guard let self, let original, link === original, sessionID == oldID, !inBackground, !obscured,
+                      UIApplication.shared.isProtectedDataAvailable else {
+                    decline()
+                    next.stop()
+                    return
+                }
+                input.synchronize(force: true)
+                original.onClose = nil
+                original.onMessage = nil
+                original.onResumeInvitation = nil
+                resetDisplayConnection()
+                original.end(.pause)
+                let id = UUID()
+                sessionID = id
+                self.authorization = proven
+                install(next, invitation: invitation, id: id, resuming: true, hasTicket: true)
+                updateControls()
+            } failed: { failed() } abandoned: { decline() }
+        } catch { failed() }
     }
 
     private func isTransient(_ failure: ChallengeDiagnostics.Failure?) -> Bool {
@@ -579,6 +647,9 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     }
 
     private func finish(state: String, message: String, reason: String) {
+        pairing.finishedOffer(run: report?.record.runID)
+        routeCandidate.cancel()
+        connectedRoute = nil
         authorization = nil
         sessionID = nil
         awaitingPauseTicket = false
@@ -759,11 +830,10 @@ private extension LiveCanvasController {
             updateVideoButton()
             if displayReady { statusLabel.text = liveStatus }
             report?.save(immediately: true)
-        } else if let invitation = try LiveRouteHandoff.decode(bytes) {
-            guard !obscured, !inBackground, authorization?.redirect(to: invitation) == true else {
-                throw ProbeFailure("Invalid Mac route invitation.")
-            }
-            recoverTransport(flushOldLink: true)
+        } else if let policy = LiveRouteHandoff.policy(in: bytes) {
+            if report?.record.runID == policy.run.uuidString { pairing.setAutomatic(policy.automatic, run: policy.run) }
+        } else if LiveRouteHandoff.isProposal(bytes) {
+            if let offer = try? LiveRouteHandoff.decodeProposal(bytes) { stageRoute(offer.invitation, proposal: offer.id) }
         } else {
             if let command = LiveStudioCommand.read(bytes, epoch: activeDisplayEpoch),
                studio?.receiveMacInk(command) == true { return }
@@ -794,13 +864,13 @@ private extension LiveCanvasController {
         fenceDisplay(previous)
     }
 
-    func recoverTransport(flushOldLink: Bool = false) {
+    func recoverTransport() {
+        routeCandidate.cancel()
         guard UIApplication.shared.isProtectedDataAvailable, authorization?.ticket != nil,
               let deadline = authorization?.pause(), authorization?.hasExpired() == false else {
             finish(state: "stopped", message: "Mac disconnected", reason: "disconnected")
             return
         }
-        if flushOldLink { input.synchronize(force: true) }
         resetDisplayConnection()
         armExpiry(deadline)
         report?.record.authenticated = false
@@ -808,12 +878,8 @@ private extension LiveCanvasController {
         report?.save(immediately: true)
         statusLabel.text = "Reconnecting to Mac…"
         updateControls()
-        if flushOldLink {
-            pauseConnection()
-        } else {
-            sessionID = nil
-            link = nil
-            resumeIfReady()
-        }
+        sessionID = nil
+        link = nil
+        resumeIfReady()
     }
 }
