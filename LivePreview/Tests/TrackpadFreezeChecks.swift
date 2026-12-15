@@ -29,6 +29,26 @@ final class LiveStudioMac {
 private enum TrackpadFreezeChecks {
     static func main() throws {
         _ = NSApplication.shared
+        for (peer, display) in [
+            ("Classroom iPad", "Built-in Retina Display"),
+            (String(repeating: "Classroom iPad ", count: 6), String(repeating: "Presentation Display ", count: 5))
+        ] {
+            let sheet = StudioMacTrackpad.approvalSheet(peer: peer, display: display)
+            sheet.layout()
+            guard let scope = sheet.accessoryView as? NSTextField, let parent = sheet.window.contentView else {
+                preconditionFailure("Cursor approval must show the iPad and the destination display")
+            }
+            parent.layoutSubtreeIfNeeded()
+            let label = scope.convert(scope.bounds, to: parent)
+            precondition(scope.stringValue.contains(peer) && scope.stringValue.contains(display))
+            let required = scope.cell!.cellSize(forBounds: CGRect(x: 0, y: 0, width: label.width, height: 1000))
+            precondition(label.height >= ceil(required.height) && parent.bounds.contains(label))
+            for button in sheet.buttons {
+                let frame = button.convert(button.bounds, to: parent)
+                precondition(parent.bounds.contains(frame) && !frame.intersects(label), "Scope overlaps an approval action")
+            }
+            precondition(sheet.buttons[0].keyEquivalent == "\r" && sheet.buttons[1].keyEquivalent.isEmpty)
+        }
         let studio = LiveStudioMac(), host = studio.host
         precondition(host.activeScreen != nil, "Run the cursor test from a logged-in Mac session")
         let epoch = host.activeDisplayEpoch!
