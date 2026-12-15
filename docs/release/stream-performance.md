@@ -2,6 +2,8 @@
 
 Tap **LIVE** beside the iPad display selector to hold the last displayed picture. Ink remains interactive on both devices. The Mac desktop and its other screen-sharing or webcam apps continue normally. Annotate stops its ScreenCaptureKit stream and hardware encoder, and the iPad releases its decoder. The Mac continues checking the original capture grant every 400 ms. Tap **Frozen** to start a new capture. The iPad keeps the held picture until the first fresh frame is ready. Switching displays, changing peers, entering the background or losing the grant clears the held picture. Older peers use the existing live-video protocol.
 
+While Frozen, an automatic connection upgrade waits. If the connection drops, the same paired iPad can reconnect to that share and draw on the restored annotations. Its canvas starts with the old screen pixels cleared. Capture stays off until the user taps **Frozen** to resume.
+
 ## Signed Mac and iPad run
 
 An Apple silicon M4 Mac streamed its selected display to a paired A16 iPad over USB at 1440 × 936. The iPad user tapped **LIVE**, held the picture, and tapped **Frozen** to resume. Both devices reported the same session throughout. On resumption the iPad presented more than 700 fresh pictures after the freeze checkpoint.
