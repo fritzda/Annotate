@@ -8,6 +8,8 @@ The iPad’s Studio rail starts on the left and remembers the edge you choose. D
 
 Tap a tool to select it. Double-tap or hold it to open a picker beside the rail. The pen, highlighter, outline shapes, line and arrows each offer five stroke widths. Rectangles have square or beveled corners. Arrows have open, filled or double-ended tips. For precise width, opacity or hover diameter, open **Settings → General → Detailed Tool Controls**.
 
+These native previews show the same sample map and 6 pt red pen. [Earlier toolbar at 7753f09](../docs/design/update-2/studio-rail-before.png) · [Studio rail at 1495ea7](../docs/design/update-2/studio-rail-after.png) · [Full workspace](../docs/design/update-2/studio-workspace.png)
+
 Drag a temporary arrow and lift to dismiss it. The eye hides the drawing on both devices. Trash asks whether to clear the current display or all shared displays. On the Mac, choose **Annotation Toolbar…** and enable **Draw on Mac** to add marks to the same drawing.
 
 **Canvas** switches between the live image and blank paper and offers a grid, dots or ruled lines. **Settings** controls appearance, hover, tool styles, paper and toolbar colors. Under **Save and share**, Save Drawing and Restore Drawing open the same named library. The drawing’s menu offers rename, replace and delete. **Save screenshot** opens the Files picker. **Current Overlay and Canvas** exports the currently shown background and visible ink. **Colored Canvas Only** uses the selected paper color beneath the visible ink. Both include active guides.
