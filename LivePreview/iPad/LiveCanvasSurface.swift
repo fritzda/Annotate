@@ -118,6 +118,7 @@ final class LiveCanvasSurface: UIView {
     let backdrop = UIView()
     let guides = UIView()
     var toolbarInset: CGFloat = 0 { didSet { if oldValue != toolbarInset { setNeedsLayout() } } }
+    var toolbarEdge = LiveToolbarEdge.bottom { didSet { if oldValue != toolbarEdge { setNeedsLayout() } } }
     private let board = UIView()
     private(set) var video: LiveVideoView?
 
@@ -191,9 +192,9 @@ final class LiveCanvasSurface: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0, board.bounds.width > 0, board.bounds.height > 0 else { return }
-        let height = max(1, bounds.height - toolbarInset)
-        let scale = min(bounds.width / board.bounds.width, height / board.bounds.height)
+        let area = toolbarEdge.canvas(in: bounds, reserving: toolbarInset)
+        let scale = min(max(1, area.width) / board.bounds.width, max(1, area.height) / board.bounds.height)
         board.transform = CGAffineTransform(scaleX: scale, y: scale)
-        board.center = CGPoint(x: bounds.midX, y: bounds.minY + height / 2)
+        board.center = CGPoint(x: area.midX, y: area.midY)
     }
 }

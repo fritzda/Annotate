@@ -4,6 +4,20 @@ import AppKit
 enum MacToolbarChecks {
     @MainActor
     static func main() throws {
+        let frame = CGRect(x: -1280, y: 40, width: 1280, height: 800)
+        let panel = CGSize(width: 100, height: 200)
+        for edge in LiveToolbarEdge.allCases {
+            let origin = edge.panelOrigin(size: panel, in: frame)
+            let area = CGRect(origin: origin, size: panel)
+            precondition(frame.contains(area))
+            let point = CGPoint(x: area.midX - frame.minX, y: frame.maxY - area.midY)
+            precondition(LiveToolbarEdge.nearest(to: point, in: CGRect(origin: .zero, size: frame.size)) == edge)
+            let remaining = edge.canvas(in: frame, reserving: 54)
+            precondition(remaining.width == frame.width - (edge.horizontal ? 0 : 54))
+            precondition(remaining.height == frame.height - (edge.horizontal ? 54 : 0))
+            precondition(remaining.minX == frame.minX + (edge == .left ? 54 : 0))
+            precondition(remaining.minY == frame.minY + (edge == .top ? 54 : 0))
+        }
         let points = [LiveInkPoint(x: 0.15, y: 0.25), LiveInkPoint(x: 0.75, y: 0.8)]
         let red = LiveInkStroke(points: points, width: 0.02, color: [1, 0, 0, 1], shape: .line)
         var first = red
