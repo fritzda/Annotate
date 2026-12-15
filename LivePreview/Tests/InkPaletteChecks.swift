@@ -26,7 +26,7 @@ private enum InkPaletteChecks {
         group.frame = CGRect(origin: .zero, size: group.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize))
         group.layoutIfNeeded()
         let buttons = inks.toolbarButtons()
-        precondition(buttons.count == 5 && buttons.allSatisfy { $0.bounds.size == CGSize(width: 30, height: 44) })
+        precondition(buttons.count == 5 && buttons.allSatisfy { $0.bounds.size == CGSize(width: 44, height: 44) })
         expectSelection(0, in: buttons)
         let whiteOutline = outlinePixels(buttons[4], dark: false)
         precondition(whiteOutline > 16, "White ink needs a visible boundary on light chrome")

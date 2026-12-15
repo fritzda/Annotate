@@ -1,0 +1,144 @@
+import UIKit
+
+/// Offscreen UIKit checks. Build with the iPad app sources as described in InkPaletteChecks.
+@main @MainActor
+enum AdaptiveToolbarChecks {
+    static func main() {
+        let defaults = UserDefaults.standard
+        let paletteKey = "annotate.studio.inkPalette"
+        let savedPalette = defaults.object(forKey: paletteKey)
+        defer { defaults.set(savedPalette, forKey: paletteKey) }
+        defaults.removeObject(forKey: paletteKey)
+        let controller = LiveCanvasController()
+        controller.loadViewIfNeeded()
+        let studio = controller.studio!
+        let original = studio.toolbarEdge
+        defer { studio.setToolbarEdge(original) }
+        for edge in LiveToolbarEdge.allCases {
+            studio.setToolbarEdge(edge)
+            for length in [320, 375, 480, 600, 768, 820, 900, 1366, 320] {
+                let size = edge.horizontal ? CGSize(width: length, height: 650) : CGSize(width: 650, height: length)
+                let mounted = measure(controller, size: size)
+                let ids = mounted.compactMap(\.accessibilityIdentifier)
+                precondition(ids.contains("studio.\(studio.tool.rawValue)") && ids.contains("studio.settings"))
+                if length == 320 {
+                    precondition(ids.contains("studio.moreTools") && ids.contains("studio.inkColors"))
+                    precondition(!ids.contains("studio.filledRectangle") && !ids.contains("studio.temporaryArrow"))
+                } else if length == 900 {
+                    precondition(ids.contains("studio.rectangle") && ids.contains("studio.ellipse") && ids.contains("studio.arrow"))
+                    precondition(!ids.contains("studio.filledRectangle") && !ids.contains("studio.filledEllipse") && !ids.contains("studio.temporaryArrow"))
+                } else if length == 1366 {
+                    precondition(LiveStudioTool.allCases.allSatisfy { ids.contains("studio." + $0.rawValue) })
+                    precondition(mounted.contains { $0.accessibilityLabel == "Ink color 5" } && !ids.contains("studio.moreTools"))
+                }
+            }
+        }
+        checkToolAccess(controller)
+        checkLongPalette(defaults: defaults, key: paletteKey)
+        print("PASS all edges and eight window lengths, fixed touch targets, grouped variants, mini toolbar, command and custom-palette access")
+    }
+
+    @discardableResult private static func measure(_ controller: LiveCanvasController, size: CGSize) -> [UIButton] {
+        let studio = controller.studio!
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        // Exercise the connected toolbar hierarchy without opening a network session.
+        controller.positionSettings(in: studio.toolbar)
+        let scroll = studio.toolbar.superview as! UIScrollView
+        scroll.isHidden = false
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        let box = studio.surface.frame
+        precondition(box.contains(scroll.frame), "Dock outside the canvas at \(size), \(studio.toolbarEdge)")
+        precondition(scroll.contentSize.width <= scroll.bounds.width + 0.5 && scroll.contentSize.height <= scroll.bounds.height + 0.5,
+                     "Required toolbar controls overflow the window at \(size), \(studio.toolbarEdge)")
+        func controls(in stack: UIStackView) -> [UIButton] {
+            stack.arrangedSubviews.flatMap { view -> [UIButton] in
+                if let group = view as? UIStackView { return controls(in: group) }
+                return [view as! UIButton]
+            }
+        }
+        let mounted = controls(in: studio.toolbar)
+        var ends: [CGFloat] = []
+        for button in mounted {
+            let rect = button.convert(button.bounds, to: scroll)
+            precondition(rect.width >= 44 && rect.height >= 44 && scroll.bounds.contains(rect),
+                         "\(button.accessibilityLabel ?? "Unnamed control") at \(rect) exceeds \(scroll.bounds)")
+            let horizontal = studio.toolbarEdge.horizontal
+            let start = horizontal ? rect.minX : rect.minY
+            if let end = ends.last { precondition((-0.5...2.5).contains(start - end), "Unexpected gap or overlap in dock") }
+            ends.append(horizontal ? rect.maxX : rect.maxY)
+        }
+        return mounted
+    }
+
+    private static func checkToolAccess(_ controller: LiveCanvasController) {
+        let studio = controller.studio!
+        studio.setToolbarEdge(.left)
+        for height in [320, 900] {
+            let size = CGSize(width: 610, height: height)
+            _ = measure(controller, size: size)
+            for tool in LiveStudioTool.allCases {
+                let menus = studio.toolbar.overflowMenu()
+                let menuActions = actions(in: menus)
+                let choice = menuActions.first { $0.title == tool.title }!
+                UIControl().sendAction(choice)
+                let mounted = measure(controller, size: size)
+                let button = mounted.first { $0.accessibilityIdentifier == "studio." + tool.rawValue } as! StudioToolButton
+                precondition(studio.tool == tool && button.accessibilityTraits.contains(.selected))
+                precondition(button.inspect != nil && studio.toolbar.anchor(for: button) === button)
+                let gestures = button.gestureRecognizers ?? []
+                precondition(gestures.contains { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired == 2 })
+                precondition(gestures.contains { $0 is UILongPressGestureRecognizer })
+                let reachable = Set(menuActions.map(\.title) + mounted.compactMap(\.accessibilityLabel))
+                for label in ["Undo", "Redo", "Clear annotations", "Hide annotations", "Drawings and screenshots", "Settings", "Toolbar position"] {
+                    precondition(reachable.contains(label), "\(label) missing at \(size)")
+                }
+            }
+        }
+        studio.select(.filledRectangle)
+        studio.select(.pen)
+        let mounted = measure(controller, size: CGSize(width: 610, height: 900))
+        let rectangle = mounted.first { $0.accessibilityIdentifier == "studio.filledRectangle" }!
+        rectangle.sendActions(for: .touchUpInside)
+        precondition(studio.tool == .filledRectangle, "Tapping the family must retain its last-used variant")
+        let toolMenu = studio.toolbar.overflowMenu().children.first as! UIMenu
+        let families = toolMenu.children.compactMap { $0 as? UIMenu }
+        for (title, variants) in [("Rectangles", ["Rectangle", "Filled rectangle"]), ("Ellipses", ["Ellipse", "Filled ellipse"]),
+                                  ("Arrows", ["Arrow", "Temporary arrow"])] {
+            precondition(families.first { $0.title == title }.map { actions(in: $0).map(\.title) } == variants)
+        }
+    }
+
+    private static func checkLongPalette(defaults: UserDefaults, key: String) {
+        var book = StudioPaletteBook()
+        for rgb: UInt32 in 0..<20 { book.add(0x225500 + rgb) }
+        precondition(book.saveAs("Workshop"))
+        defaults.set(try! JSONEncoder().encode(book), forKey: key)
+        let controller = LiveCanvasController()
+        controller.loadViewIfNeeded()
+        let studio = controller.studio!
+        let inks = studio.feature(StudioInkPalettes.self)!
+        studio.setToolbarEdge(.right)
+        controller.additionalSafeAreaInsets = UIEdgeInsets(top: 18, left: 7, bottom: 16, right: 7)
+        for height in [320, 650, 900] {
+            let size = CGSize(width: 450, height: height)
+            let mounted = measure(controller, size: size)
+            let menu = inks.inkMenu()
+            let colors = actions(in: menu.children.first as! UIMenu)
+            precondition(colors.count == 25 && actions(in: menu).contains { $0.title == "Add ink color…" })
+            let picker = mounted.first { $0.accessibilityIdentifier == "studio.inkColors" }!
+            precondition(picker.showsMenuAsPrimaryAction && picker.accessibilityValue?.contains("Workshop") == true)
+            UIControl().sendAction(colors.last!)
+            precondition(inks.toolbarButtons().last?.isSelected == true && studio.color.isEqual(inks.swatch(24)))
+            UIControl().sendAction(colors.first!)
+            precondition(inks.toolbarButtons().first?.isSelected == true)
+        }
+    }
+
+    private static func actions(in menu: UIMenu) -> [UIAction] {
+        menu.children.flatMap { element -> [UIAction] in
+            if let submenu = element as? UIMenu { return actions(in: submenu) }
+            return [element as! UIAction]
+        }
+    }
+}

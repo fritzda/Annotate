@@ -10,16 +10,14 @@ final class LiveStudioPad: ObservableObject {
     let overlay = StudioInkView()
     let touchView = StudioTouchView()
     private let paperTint = UIView()
-    let toolbar = UIStackView()
+    private(set) lazy var toolbar = StudioToolbarContents(studio: self)
     private let scroll = UIScrollView()
-    private let filesButton = UIButton(type: .system)
     private weak var panel: UIViewController?
     private let edgePreference = StudioPreference("toolbarEdge", default: LiveToolbarEdge.bottom)
-    private let grip = UIButton(type: .system)
+    private var grip: UIButton { toolbar.grip }
     private let dockPreview = UIView()
     private var dockConstraints: [NSLayoutConstraint] = []
     var toolbarEdge: LiveToolbarEdge { surface.toolbarEdge }
-    private var toolButtons: [LiveStudioTool: UIButton] = [:]
     private var features: [any LiveStudioFeature] = []
     private(set) var tool: LiveStudioTool = .pen
     private(set) var vectors: [LiveInkStroke] = []
@@ -81,7 +79,8 @@ final class LiveStudioPad: ObservableObject {
         }
         configureToolbar()
         features = LiveStudioFeatures.types.map { $0.init(studio: self) }
-        rebuildToolbar()
+        toolbar.install(features: features)
+        feature(StudioInkPalettes.self)?.setToolbarAxis(toolbar.axis)
         select(.pen)
     }
 
@@ -204,12 +203,7 @@ final class LiveStudioPad: ObservableObject {
         scroll.isHidden = !ready
         surface.toolbarInset = ready ? 54 : 0
         applyVisibility()
-        for (item, button) in toolButtons {
-            button.isSelected = item == tool
-            button.tintColor = item == tool ? .white : .label
-            button.backgroundColor = item == tool ? .systemBlue : .clear
-            button.accessibilityTraits = item == tool ? [.button, .selected] : .button
-        }
+        toolbar.selected(tool)
         for feature in features { feature.refresh() }
         objectWillChange.send()
     }
@@ -231,8 +225,8 @@ final class LiveStudioPad: ObservableObject {
     }
 
     func showToolInspector(_ item: LiveStudioTool) {
-        guard let button = toolButtons[item] else { return }
         if tool != item { select(item) }
+        guard let button = toolbar.button(for: item) else { return }
         controller.dismissNativePicker()
         let content = StudioToolInspector(studio: self, tool: item)
         let height: CGFloat = switch item {
@@ -241,7 +235,7 @@ final class LiveStudioPad: ObservableObject {
         case .filledRectangle, .filledEllipse: 316
         default: 420
         }
-        showPanel(content, from: button, size: CGSize(width: 360, height: height))
+        showPanel(content, from: toolbar.anchor(for: button), size: CGSize(width: 360, height: height))
     }
 
     private func showPanel<V: View>(_ content: V, from source: UIView, size: CGSize) {
@@ -339,8 +333,6 @@ final class LiveStudioPad: ObservableObject {
         dockPreview.isUserInteractionEnabled = false
         dockPreview.isAccessibilityElement = false
         parent.addSubview(dockPreview)
-        toolbar.spacing = 2
-        toolbar.alignment = .center
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(toolbar)
         scroll.showsVerticalScrollIndicator = false
@@ -352,8 +344,17 @@ final class LiveStudioPad: ObservableObject {
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragToolbar(_:)))
         grip.addGestureRecognizer(drag)
         scroll.panGestureRecognizer.require(toFail: drag)
-        addButton(grip)
+        surface.onSizeChange = { [weak self] in self?.fitToolbar() }
         layoutToolbar(at: edgePreference.value)
+    }
+
+    private func fitToolbar() {
+        toolbar.fit()
+        if let popover = panel?.popoverPresentationController, let source = popover.sourceView, source.window == nil {
+            let anchor = toolbar.anchor(for: source)
+            popover.sourceView = anchor
+            popover.sourceRect = anchor.bounds
+        }
     }
 
     func setToolbarEdge(_ edge: LiveToolbarEdge) {
@@ -396,20 +397,21 @@ final class LiveStudioPad: ObservableObject {
         feature(StudioInkPalettes.self)?.setToolbarAxis(toolbar.axis)
         let content = scroll.contentLayoutGuide
         let frame = scroll.frameLayoutGuide
-        let length = horizontal ? scroll.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: 12)
-                                : scroll.heightAnchor.constraint(equalTo: toolbar.heightAnchor, constant: 12)
+        let inset = StudioToolbarContents.endPadding
+        let length = horizontal ? scroll.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: 2 * inset)
+                                : scroll.heightAnchor.constraint(equalTo: toolbar.heightAnchor, constant: 2 * inset)
         length.priority = .defaultHigh
         dockConstraints = [
             length,
-            toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: horizontal ? 6 : 0),
-            toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: horizontal ? -6 : 0),
-            toolbar.topAnchor.constraint(equalTo: content.topAnchor, constant: horizontal ? 0 : 6),
-            toolbar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: horizontal ? 0 : -6)
+            toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: horizontal ? inset : 0),
+            toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: horizontal ? -inset : 0),
+            toolbar.topAnchor.constraint(equalTo: content.topAnchor, constant: horizontal ? 0 : inset),
+            toolbar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: horizontal ? 0 : -inset)
         ]
         if horizontal {
             dockConstraints += [
                 scroll.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
-                scroll.widthAnchor.constraint(lessThanOrEqualTo: surface.widthAnchor, constant: -12),
+                scroll.widthAnchor.constraint(lessThanOrEqualTo: surface.widthAnchor, constant: -2 * inset),
                 scroll.heightAnchor.constraint(equalToConstant: 48), toolbar.heightAnchor.constraint(equalTo: frame.heightAnchor),
                 edge == .top ? scroll.topAnchor.constraint(equalTo: surface.topAnchor, constant: 3)
                              : scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -3)
@@ -417,54 +419,15 @@ final class LiveStudioPad: ObservableObject {
         } else {
             dockConstraints += [
                 scroll.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
-                scroll.heightAnchor.constraint(lessThanOrEqualTo: surface.heightAnchor, constant: -12),
+                scroll.heightAnchor.constraint(lessThanOrEqualTo: surface.heightAnchor, constant: -2 * inset),
                 scroll.widthAnchor.constraint(equalToConstant: 48), toolbar.widthAnchor.constraint(equalTo: frame.widthAnchor),
                 edge == .left ? scroll.leftAnchor.constraint(equalTo: surface.leftAnchor, constant: 3)
                               : scroll.rightAnchor.constraint(equalTo: surface.rightAnchor, constant: -3)
             ]
         }
         NSLayoutConstraint.activate(dockConstraints)
+        fitToolbar()
         scroll.setContentOffset(.zero, animated: false)
-    }
-
-    private func rebuildToolbar() {
-        for item in [.pen, .marker, .eraser] + features.flatMap(\.tools) where toolButtons[item] == nil {
-            let button = StudioToolButton(type: .system)
-            button.inspect = { [weak self] in self?.showToolInspector(item) }
-            button.setImage(UIImage(systemName: item.symbol) ?? UIImage(systemName: "pencil.tip"), for: .normal)
-            button.accessibilityLabel = item.title
-            button.accessibilityIdentifier = "studio." + item.rawValue
-            button.accessibilityHint = "Touch and hold or tap twice for tool settings."
-            button.layer.cornerRadius = 10
-            button.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
-            toolButtons[item] = button
-            addButton(button)
-        }
-        for feature in features {
-            if let palettes = feature as? StudioInkPalettes {
-                palettes.setToolbarAxis(toolbar.axis)
-                toolbar.addArrangedSubview(palettes.toolbarGroup())
-            } else {
-                for button in feature.toolbarButtons() { addButton(button) }
-            }
-        }
-        filesButton.setImage(UIImage(systemName: "folder"), for: .normal)
-        filesButton.accessibilityIdentifier = "studio.files"
-        filesButton.accessibilityLabel = "Drawings and screenshots"
-        filesButton.isPointerInteractionEnabled = true
-        filesButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            showSettings(.files, from: filesButton)
-        }, for: .touchUpInside)
-        addButton(filesButton)
-    }
-
-    private func addButton(_ button: UIButton) {
-        toolbar.addArrangedSubview(button)
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 44),
-            button.heightAnchor.constraint(equalToConstant: 44)
-        ])
     }
 }
 

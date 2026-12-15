@@ -10,7 +10,8 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
     private let group = UIStackView()
     private let add = UIButton(type: .system)
     private let chooser = UIButton(type: .system)
-    private var groupSizes: [NSLayoutConstraint] = []
+    private let compact = InkSwatchButton(type: .custom)
+    private var requestedSlots = Int.max
     private weak var editor: UIColorPickerViewController?
     private var editingPalette = ""
     private var editingSlot: Int?
@@ -36,8 +37,14 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         chooser.accessibilityIdentifier = "studio.choosePalette"
         chooser.showsMenuAsPrimaryAction = true
         chooser.menu = deferredMenu(for: nil)
-        group.addArrangedSubview(add)
-        group.addArrangedSubview(chooser)
+        compact.accessibilityLabel = "Ink colors"
+        compact.accessibilityIdentifier = "studio.inkColors"
+        compact.showsMenuAsPrimaryAction = true
+        compact.isPointerInteractionEnabled = true
+        compact.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
+            complete(self?.inkMenu().children ?? [])
+        }])
+        [add, chooser, compact].forEach(StudioToolbarContents.sizeTarget)
         updateButtons()
     }
 
@@ -51,14 +58,15 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
     func swatch(_ index: Int) -> UIColor { Self.color(book.colors[index]) }
     func toolbarButtons() -> [UIButton] { buttons }
     func toolbarGroup() -> UIStackView { group }
-    func setToolbarAxis(_ axis: NSLayoutConstraint.Axis) {
-        group.axis = axis
-        NSLayoutConstraint.deactivate(groupSizes)
-        groupSizes = group.arrangedSubviews.flatMap { element in
-            [element.widthAnchor.constraint(equalToConstant: axis == .horizontal ? 30 : 44),
-             element.heightAnchor.constraint(equalToConstant: axis == .horizontal ? 44 : 30)]
-        }
-        NSLayoutConstraint.activate(groupSizes)
+    var fullSlotCount: Int { buttons.count + 2 }
+    func setToolbarAxis(_ axis: NSLayoutConstraint.Axis) { group.axis = axis }
+
+    @discardableResult func toolbarGroup(slots: Int) -> UIStackView {
+        requestedSlots = slots
+        let visible: [UIButton] = slots >= fullSlotCount ? buttons + [add, chooser]
+            : Array(buttons.prefix(max(0, slots - 1))) + [compact]
+        group.replaceToolbarItems(with: visible)
+        return group
     }
 
     private func updateButtons() {
@@ -72,8 +80,8 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
             control.accessibilityHint = "Touch and hold for palette options."
             control.addAction(UIAction { [weak self] _ in self?.select(index) }, for: .touchUpInside)
             control.menu = deferredMenu(for: index)
+            StudioToolbarContents.sizeTarget(control)
             buttons.append(control)
-            group.insertArrangedSubview(control, at: index)
         }
         for (index, control) in buttons.enumerated() {
             control.ink = Self.color(colors[index])
@@ -83,7 +91,10 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
             control.setNeedsDisplay()
         }
         chooser.accessibilityValue = book.name
-        if changedCount { setToolbarAxis(group.axis) }
+        compact.ink = swatch(book.slot)
+        compact.accessibilityValue = "\(compact.ink.accessibilityName), \(book.name)"
+        compact.setNeedsDisplay()
+        if changedCount { toolbarGroup(slots: requestedSlots) }
     }
     private func apply() {
         preference.value = book
@@ -113,6 +124,19 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
             complete(self?.paletteMenu(editing: slot).children ?? [])
         }])
     }
+
+    func inkMenu() -> UIMenu {
+        let colors = book.colors.enumerated().map { index, rgb in
+            let color = Self.color(rgb)
+            return UIAction(title: "\(index + 1). \(color.accessibilityName)", image: Self.preview([rgb]),
+                            state: index == book.slot ? .on : .off) { [weak self] _ in self?.select(index) }
+        }
+        let addColor = UIAction(title: "Add ink color…", image: add.image(for: .normal)) { [weak self] _ in self?.openColor(slot: nil) }
+        return UIMenu(title: "Ink colors", image: UIImage(systemName: "paintpalette"), children: [
+            UIMenu(title: book.name, options: .displayInline, children: colors), addColor, paletteMenu()
+        ])
+    }
+
     func paletteMenu(editing slot: Int? = nil) -> UIMenu {
         var items: [UIMenuElement] = Self.presets.indices.map { index in
             UIAction(title: Self.presets[index].name, image: Self.preview(book.presetColors(index)),
@@ -144,9 +168,10 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
     }
     private static func preview(_ colors: [UInt32]) -> UIImage {
         let count = min(colors.count, 5)
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 8 * count + 1, height: 12)).image { _ in
+        let diameter = count == 1 ? 18 : 8
+        let image = UIGraphicsImageRenderer(size: CGSize(width: diameter * count + 1, height: diameter + 4)).image { _ in
             for (index, rgb) in colors.prefix(count).enumerated() {
-                let circle = UIBezierPath(ovalIn: CGRect(x: 8 * index + 1, y: 2, width: 8, height: 8))
+                let circle = UIBezierPath(ovalIn: CGRect(x: diameter * index + 1, y: 2, width: diameter, height: diameter))
                 Self.color(rgb).setFill(); circle.fill()
                 UIColor.secondaryLabel.setStroke(); circle.lineWidth = 0.5; circle.stroke()
             }
@@ -162,7 +187,8 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         picker.supportsAlpha = false
         picker.delegate = self
         picker.modalPresentationStyle = .popover
-        let anchor = slot.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? add
+        let original = slot.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? add
+        let anchor = studio.toolbar.anchor(for: original.window == nil && compact.window != nil ? compact : original)
         if presenter === studio.controller, anchor.window != nil {
             picker.popoverPresentationController?.sourceView = anchor
             picker.popoverPresentationController?.sourceRect = anchor.bounds
@@ -230,6 +256,16 @@ private final class InkSwatchButton: UIButton {
         if isSelected {
             let ring = UIBezierPath(ovalIn: disc.insetBy(dx: -3, dy: -3))
             ring.lineWidth = 2; ring.stroke()
+        }
+        if showsMenuAsPrimaryAction {
+            let chevron = UIBezierPath()
+            chevron.move(to: CGPoint(x: bounds.midX + 9, y: bounds.midY + 10))
+            chevron.addLine(to: CGPoint(x: bounds.midX + 12, y: bounds.midY + 13))
+            chevron.addLine(to: CGPoint(x: bounds.midX + 15, y: bounds.midY + 10))
+            chevron.lineWidth = 1.5
+            chevron.lineCapStyle = .round
+            chevron.lineJoinStyle = .round
+            chevron.stroke()
         }
     }
 }

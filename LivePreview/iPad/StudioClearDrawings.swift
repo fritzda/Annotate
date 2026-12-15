@@ -27,8 +27,9 @@ final class StudioClearDrawings: LiveStudioFeature {
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         if let popover = alert.popoverPresentationController {
-            popover.sourceView = button
-            popover.sourceRect = button.bounds
+            let anchor = studio.toolbar.anchor(for: button)
+            popover.sourceView = anchor
+            popover.sourceRect = anchor.bounds
         }
         studio.controller.present(alert, animated: true)
     }
