@@ -89,13 +89,11 @@ private enum DirectPairingChecks {
         host.useRoutes(wifi: false, cable: true, bluetooth: false)
         host.start()
         try await wait { wireless?.state == .cancelled }
-        guard LiveMacCableTransport.port != nil, let forget = button("Forget iPad", in: host.controls) else {
+        guard LiveMacCableTransport.port != nil, let forget = button(String(localized: "Forget iPad"), in: host.controls) else {
             throw ProbeFailure("The remembered peer must retain USB setup and its Forget action.")
         }
-        var revoked = false
-        host.onForget = { revoked = true }
-        forget.performClick(nil)
-        guard revoked, try store.read() == nil, LiveMacCableTransport.port == nil, host.instance != pairedInstance else {
+        try await checkForgetConfirmation(host: host, store: store, peer: local, button: forget, status: status)
+        guard try store.read() == nil, LiveMacCableTransport.port == nil, host.instance != pairedInstance else {
             throw ProbeFailure("Forgetting must close the setup route and retire its discovery identifier.")
         }
         pair.performClick(nil)
@@ -104,7 +102,80 @@ private enum DirectPairingChecks {
         guard LiveMacCableTransport.port == nil, button("Cancel", in: host.controls) == nil else {
             throw ProbeFailure("Closing the pairing window must stop advertising the unpaired Mac.")
         }
-        print("PASS dormant unpaired host, locally opened code comparison and approval, direct setup through Bonjour denial, authenticated legacy USB ingress, USB-only route, forget and cancel cleanup")
+        print("PASS dormant unpaired host, locally opened code comparison and approval, direct setup through Bonjour denial, authenticated legacy USB ingress, USB-only route, default cancellation, confirmation bound to current host and peer, forget and cancel cleanup")
+    }
+
+    static func checkForgetConfirmation(host: LiveMacPairing, store: MemoryPairStore, peer: LivePairRecord,
+                                        button: NSButton, status: NSTextField) async throws {
+        guard let actions = button.superview,
+              let statusIndex = host.controls.arrangedSubviews.firstIndex(of: status),
+              let actionsIndex = host.controls.arrangedSubviews.firstIndex(of: actions), statusIndex < actionsIndex else {
+            throw ProbeFailure("The paired identity must precede its action.")
+        }
+        let window = NSWindow(contentRect: NSRect(x: -8000, y: -8000, width: 480, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host.controls
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        window.orderBack(nil)
+        var revocations = 0
+        host.onForget = { revocations += 1 }
+
+        func open() throws -> NSWindow {
+            button.performClick(nil)
+            guard let sheet = window.attachedSheet else { throw ProbeFailure("Forget must present a sheet on its host window.") }
+            return sheet
+        }
+        let first = try open()
+        guard try store.read() == peer, revocations == 0, let cancel = first.defaultButtonCell?.controlView as? NSButton,
+              cancel.title == String(localized: "Cancel"), !cancel.hasDestructiveAction,
+              cancel.keyEquivalent == "\r" else { throw ProbeFailure("The default action must be Cancel.") }
+        try sendKey("\r", code: 36, to: first)
+        try await wait { window.attachedSheet == nil }
+        let second = try open()
+        try sendKey("\u{1b}", code: 53, to: second)
+        try await wait { window.attachedSheet == nil }
+        guard try store.read() == peer, revocations == 0 else { throw ProbeFailure("Cancelling must preserve the paired device and sharing.") }
+
+        let obsolete = try open()
+        host.stop()
+        host.start()
+        try await wait { window.attachedSheet == nil }
+        guard obsolete.sheetParent == nil, try store.read() == peer, revocations == 0 else {
+            throw ProbeFailure("A stopped host must dismiss its confirmation before restarting with the same peer.")
+        }
+
+        let changed = try open()
+        let replacement = LivePairRecord(name: peer.name, secret: ProbeInvitation.randomBytes())
+        try store.forget()
+        try store.add(replacement)
+        window.endSheet(changed, returnCode: .alertSecondButtonReturn)
+        try await wait { host.peer == replacement }
+        guard try store.read() == replacement, revocations == 1 else {
+            throw ProbeFailure("Confirmation for an earlier identity must preserve the replacement, even with the same display name.")
+        }
+
+        let confirmed = try open()
+        guard let action = confirmed.contentView.flatMap(destructiveButton), action.keyEquivalent.isEmpty else {
+            throw ProbeFailure("The destructive button must require an explicit choice.")
+        }
+        action.performClick(nil)
+        try await wait { host.peer == nil }
+        guard revocations == 2 else { throw ProbeFailure("Confirming must revoke the current grant once.") }
+    }
+
+    static func destructiveButton(in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.hasDestructiveAction { return button }
+        return view.subviews.lazy.compactMap(destructiveButton).first
+    }
+
+    static func sendKey(_ value: String, code: UInt16, to window: NSWindow) throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: value,
+                                           charactersIgnoringModifiers: value, isARepeat: false, keyCode: code) else {
+            throw ProbeFailure("The fixture could not create a keyboard event.")
+        }
+        NSApp.sendEvent(event)
     }
 
     static func field(_ id: String, in stack: NSStackView) -> NSTextField? {
