@@ -183,6 +183,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             cursorControl.contentTintColor = StudioChrome.mint
             stack.insertArrangedSubview(cursorControl, at: 2)
         }
+        if let slideControl = studio?.slideControl {
+            stack.insertArrangedSubview(slideControl, at: stack.arrangedSubviews.firstIndex(of: text)!)
+        }
         stack.spacing = 16
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         window.contentView = stack

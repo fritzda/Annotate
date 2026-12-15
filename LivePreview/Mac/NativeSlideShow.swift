@@ -39,8 +39,9 @@ final class NativeSlideShow {
             let deck = property("pptP", of: showing)
             let name = try run.string("pnam", of: deck)
             let path = try run.string("fNam", of: deck)
-            let titleMatches = Self.powerPointDeck(in: windowTitle).map { Self.sameName($0, name) } == true
-            if !titleMatches {
+            if let visibleDeck = Self.powerPointDeck(in: windowTitle) {
+                guard Self.sameName(visibleDeck, name) else { throw Failure.unavailable }
+            } else {
                 let actual = try CGRect(x: run.get("plft", of: showing).doubleValue, y: run.get("ptop", of: showing).doubleValue,
                     width: run.get("pwid", of: showing).doubleValue, height: run.get("hght", of: showing).doubleValue)
                 guard abs(frame.minX - actual.minX) <= 3, abs(frame.minY - actual.minY) <= 3,
@@ -57,11 +58,11 @@ final class NativeSlideShow {
             key: NSAppleEventDescriptor(string: id)), identity: id, name: try run.string("pnam", of: front))
     }
 
-    nonisolated static func powerPointDeck(in title: String) -> String? {
+    nonisolated static func powerPointDeck(in title: String, player: String = "powerpoint slide show") -> String? {
         guard title.last == "]", let bracket = title.firstIndex(of: "[") else { return nil }
         let prefix = title[..<bracket].trimmingCharacters(in: .whitespaces).lowercased()
         guard let dash = prefix.last, ["-", "–", "—"].contains(dash),
-              prefix.dropLast().trimmingCharacters(in: .whitespaces) == "powerpoint slide show" else { return nil }
+              prefix.dropLast().trimmingCharacters(in: .whitespaces) == player else { return nil }
         let name = title[title.index(after: bracket)..<title.index(before: title.endIndex)]
         return name.isEmpty ? nil : String(name)
     }

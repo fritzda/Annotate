@@ -88,6 +88,14 @@ enum SlideControlChecks {
         }
         precondition(NativeSlideShow.powerPointDeck(in: "Quarterly Workshop – PowerPoint") == nil)
         precondition(NativeSlideShow.powerPointDeck(in: "PowerPoint Slide Show – []") == nil)
+        let audience = "PowerPoint Slide Show – [Workshop]"
+        precondition(native(ppt, audience, document: true))
+        precondition(!native(ppt, audience, document: true, editor: true))
+        precondition(SlidePlayer.presenter(bundle: ppt, title: "PowerPoint Presenter View – [Workshop.pptx]", audienceTitle: audience))
+        precondition(!SlidePlayer.presenter(bundle: ppt, title: "PowerPoint Presenter View – [Other]", audienceTitle: audience))
+        precondition(!SlidePlayer.presenter(bundle: ppt, title: "Workshop", audienceTitle: audience))
+        precondition(SlidePlayer.presenter(bundle: keynote, title: "Presenter Display", audienceTitle: "Workshop"))
+        precondition(!SlidePlayer.presenter(bundle: keynote, title: "Presenter Display Notes", audienceTitle: "Workshop"))
         precondition(native("com.apple.Keynote", "Quarterly Workshop", frame: display, controls: false))
         precondition(native(keynote, "Quarterly Workshop", frame: display, controls: false))
         precondition(native(keynote, "Quarterly Workshop", markers: ["Slideshow"]))

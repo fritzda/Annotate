@@ -25,6 +25,7 @@ final class LiveStudioMac {
     var trackpad: StudioMacTrackpad? { features.compactMap { $0 as? StudioMacTrackpad }.first }
     var cursorControl: NSButton? { trackpad?.displayButton }
     private var slides: StudioMacSlides? { features.compactMap { $0 as? StudioMacSlides }.first }
+    var slideControl: NSButton? { slides?.approvalButton }
 
     func controlVideoChanged() {
         trackpad?.displayChanged()
