@@ -155,10 +155,10 @@ private enum StudioInspectorChecks {
             headers.append(Array(bitmap.data.prefix(top * bitmap.width * 4)))
             for slot in widths.indices {
                 let x = 32 + slot * 44
-                let hasLime = (top..<(top + 44)).contains { y in
-                    bitmap.matches([217, 237, 143], x: x, y: y, tolerance: 15)
+                let hasMint = (top..<(top + 44)).contains { y in
+                    bitmap.matches([120, 229, 196], x: x, y: y, tolerance: 15)
                 }
-                precondition(hasLime == (slot == choice), "The lime rim must follow the selected width")
+                precondition(hasMint == (slot == choice), "The mint rim must follow the selected width")
             }
         }
         precondition(headers[0] != headers[1], "The quick header must display the current width")

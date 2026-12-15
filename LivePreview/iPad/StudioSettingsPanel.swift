@@ -63,7 +63,8 @@ struct StudioSettingsPanel: View {
                 .id(detailedTool != nil)
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: StudioRailStyle.settingsBackground))
+        .tint(Color(uiColor: StudioRailStyle.accent))
         .accessibilityIdentifier("studio.settingsPanel")
     }
 
@@ -171,7 +172,7 @@ struct StudioSettingsPanel: View {
                                     .background(Color(uiColor: .systemGray5), in: RoundedRectangle(cornerRadius: 6))
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                     .overlay {
-                                        if selected { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2) }
+                                        if selected { RoundedRectangle(cornerRadius: 6).strokeBorder(Color(uiColor: StudioRailStyle.accent), lineWidth: 2) }
                                     }
                                 Text(title).font(.caption)
                             }

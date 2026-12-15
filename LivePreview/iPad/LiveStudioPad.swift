@@ -339,7 +339,7 @@ final class LiveStudioPad: ObservableObject {
         scroll.accessibilityIdentifier = "studioToolbar"
         scroll.translatesAutoresizingMaskIntoConstraints = false
         parent.addSubview(scroll)
-        dockPreview.backgroundColor = StudioRailStyle.lime
+        dockPreview.backgroundColor = StudioRailStyle.mint
         dockPreview.layer.cornerRadius = 2
         dockPreview.isHidden = true
         dockPreview.isUserInteractionEnabled = false

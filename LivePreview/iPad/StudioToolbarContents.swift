@@ -40,7 +40,7 @@ final class StudioToolbarContents: UIStackView {
         super.init(frame: .zero)
         alignment = .center
         spacing = 1
-        selectionMark.backgroundColor = StudioRailStyle.lime
+        selectionMark.backgroundColor = StudioRailStyle.mint
         selectionMark.isAccessibilityElement = false
         selectionMark.isUserInteractionEnabled = false
         selectionMark.layer.cornerRadius = 1.5
@@ -114,7 +114,7 @@ final class StudioToolbarContents: UIStackView {
         for (tool, button) in buttons {
             let active = tool == item
             button.isSelected = active
-            button.tintColor = active ? StudioRailStyle.lime : StudioRailStyle.glyph
+            button.tintColor = active ? StudioRailStyle.mint : StudioRailStyle.glyph
             button.backgroundColor = active ? StudioRailStyle.selection : .clear
             button.accessibilityTraits = active ? [.button, .selected] : .button
         }

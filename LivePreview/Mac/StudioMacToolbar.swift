@@ -27,6 +27,11 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
         self.studio = studio
         super.init()
         panel.title = "Annotation tools"
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.backgroundColor = StudioChrome.graphite
+        mode.contentTintColor = StudioChrome.mint
+        width.trackFillColor = StudioChrome.mint
+        for button in studio.historyControls { button.contentTintColor = StudioChrome.mint }
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
