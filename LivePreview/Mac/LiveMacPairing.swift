@@ -52,16 +52,20 @@ final class LiveMacPairing: NSObject {
         forget.controlSize = .small
         controls.orientation = .vertical
         controls.alignment = .leading
+        controls.distribution = .fill
+        controls.spacing = 8
         let buttons = NSStackView(views: [pair, cancel, forget])
         controls.addArrangedSubview(status)
         controls.addArrangedSubview(buttons)
         controls.addArrangedSubview(routeStatus)
-        routeStatus.preferredMaxLayoutWidth = 540
         routeStatus.textColor = .secondaryLabelColor
         routeStatus.setAccessibilityIdentifier("pairingRoutes")
         routeStatus.isHidden = true
-        status.preferredMaxLayoutWidth = 540
         status.setAccessibilityIdentifier("pairingStatus")
+        for field in [status, routeStatus] {
+            field.setContentCompressionResistancePriority(.required, for: .vertical)
+            field.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
+        }
         refresh()
     }
 

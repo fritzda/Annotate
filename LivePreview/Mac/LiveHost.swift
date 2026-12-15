@@ -73,7 +73,7 @@ private enum LiveMacApp {
 @MainActor
 final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 286),
-                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let displays = NSPopUpButton(frame: .zero, pullsDown: false)
     private let route = NSPopUpButton(frame: .zero, pullsDown: false)
     private let allowSwitching = NSButton(checkboxWithTitle: "Allow iPad to switch among these displays", target: nil, action: nil)
@@ -150,7 +150,6 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         allowSwitching.contentTintColor = StudioChrome.mint
         window.delegate = self
         window.isReleasedWhenClosed = false
-        text.preferredMaxLayoutWidth = 384
         displays.target = self
         displays.action = #selector(macSelectedDisplay)
         displays.setAccessibilityLabel("Mac display")
@@ -174,21 +173,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         allowSwitching.target = self
         allowSwitching.action = #selector(changeDisplayAccess)
         route.setAccessibilityLabel("Connection")
-        let controls = NSStackView(views: [displays, route, action])
-        controls.spacing = 12
-        let stack = NSStackView(views: [controls, allowSwitching, text, pairing.controls])
-        stack.alignment = .leading
-        stack.orientation = .vertical
-        if let cursorControl = studio?.cursorControl {
-            cursorControl.contentTintColor = StudioChrome.mint
-            stack.insertArrangedSubview(cursorControl, at: 2)
-        }
-        if let slideControl = studio?.slideControl {
-            stack.insertArrangedSubview(slideControl, at: stack.arrangedSubviews.firstIndex(of: text)!)
-        }
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        window.contentView = stack
+        HostSharingLayout.install(in: window, displays: displays, route: route, action: action,
+                                  allowSwitching: allowSwitching, cursorControl: studio?.cursorControl,
+                                  slideControl: studio?.slideControl, text: text, pairing: pairing)
         window.center()
         action.target = self
         action.action = #selector(toggle)
