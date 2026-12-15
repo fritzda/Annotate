@@ -47,7 +47,7 @@ final class StudioToolbarContents: UIStackView {
             button.setImage(UIImage(systemName: item.symbol) ?? UIImage(systemName: "pencil.tip"), for: .normal)
             button.accessibilityLabel = item.title
             button.accessibilityIdentifier = "studio." + item.rawValue
-            button.accessibilityHint = "Touch and hold or tap twice for tool settings."
+            button.accessibilityHint = "Touch and hold or tap twice for quick tool controls."
             button.layer.cornerRadius = 9
             button.layer.cornerCurve = .continuous
             button.addAction(UIAction { [weak studio] _ in studio?.select(item) }, for: .touchUpInside)

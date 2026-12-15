@@ -1,4 +1,5 @@
 import PencilKit
+import SwiftUI
 import UIKit
 
 /// Compile with the production iPad sources on Mac Catalyst, as in InkPaletteChecks.
@@ -9,12 +10,21 @@ private enum StudioInspectorChecks {
         controller.loadViewIfNeeded()
         let studio = controller.studio!
         checkToolbar(studio, controller: controller)
+        checkGestureActions()
+        checkQuickWidths(studio)
+        checkPopoverArrows()
         checkStyles(studio)
         checkPreviewPixels()
-        print("PASS settings gear, direct Files action, tool selection and inspector gestures, persisted native widths and opacity, preview pixels")
+        checkExportPixels(studio)
+        print("PASS gesture actions, touch types, VoiceOver, LTR/RTL width samples, four popover edges, per-tool settings, draft/commit wires and PNG pixels")
     }
 
     private static func checkToolbar(_ studio: LiveStudioPad, controller: LiveCanvasController) {
+        let priorEdge = studio.toolbarEdge
+        defer { studio.setToolbarEdge(priorEdge) }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1600, height: 800)
+        studio.setToolbarEdge(.bottom)
+        controller.view.layoutIfNeeded()
         let gear = controller.settingsButton
         let statusBar = gear.superview as! UIStackView
         precondition(gear.accessibilityIdentifier == "studio.settings" && gear.menu == nil)
@@ -29,9 +39,106 @@ private enum StudioInspectorChecks {
             button.sendActions(for: .touchUpInside)
             precondition(studio.tool == tool && button.accessibilityTraits.contains(.selected))
             let gestures = button.gestureRecognizers ?? []
-            precondition(gestures.contains { ($0 as? UITapGestureRecognizer)?.numberOfTapsRequired == 2 })
-            precondition(gestures.contains { $0 is UILongPressGestureRecognizer })
+            let twice = gestures.first { $0.name == "studio.tool.doubleTap" } as! UITapGestureRecognizer
+            let hold = gestures.first { $0.name == "studio.tool.longPress" } as! UILongPressGestureRecognizer
+            precondition(twice.numberOfTapsRequired == 2 && twice.numberOfTouchesRequired == 1 && twice.buttonMaskRequired == .primary)
+            precondition(hold.numberOfTapsRequired == 0 && hold.numberOfTouchesRequired == 1 && hold.minimumPressDuration == 0.45)
+            let inputTypes = Set([UITouch.TouchType.direct, .pencil, .indirect, .indirectPointer].map { NSNumber(value: $0.rawValue) })
+            for gesture in [twice, hold] {
+                precondition(Set(gesture.allowedTouchTypes) == inputTypes)
+                precondition(!gesture.delaysTouchesBegan && !gesture.delaysTouchesEnded && gesture.cancelsTouchesInView)
+            }
             precondition(button.isPointerInteractionEnabled && button.accessibilityCustomActions?.count == 1)
+        }
+    }
+
+    /// UIKit owns tap counting and hold timing. Exercise the button actions at the recognizer states it delivers.
+    private final class DoubleTapStep: UITapGestureRecognizer {
+        var phase: UIGestureRecognizer.State = .possible
+        override var state: UIGestureRecognizer.State {
+            get { phase }
+            set { phase = newValue }
+        }
+    }
+
+    private final class HoldStep: UILongPressGestureRecognizer {
+        var phase: UIGestureRecognizer.State = .possible
+        override var state: UIGestureRecognizer.State {
+            get { phase }
+            set { phase = newValue }
+        }
+    }
+
+    private static func checkGestureActions() {
+        let button = StudioToolButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        var selections = 0, inspections = 0
+        button.addAction(UIAction { _ in selections += 1 }, for: .touchUpInside)
+        button.inspect = { inspections += 1 }
+        button.sendActions(for: .touchUpInside)
+        precondition(selections == 1 && inspections == 0)
+        let tap = DoubleTapStep(), hold = HoldStep()
+        for phase in [UIGestureRecognizer.State.possible, .failed, .cancelled, .recognized] {
+            tap.phase = phase
+            button.doubleTap(tap)
+        }
+        precondition(inspections == 1)
+        for phase in [UIGestureRecognizer.State.possible, .began, .changed, .ended, .cancelled] {
+            hold.phase = phase
+            button.longPress(hold)
+        }
+        precondition(inspections == 2 && selections == 1)
+        let action = button.accessibilityCustomActions!.first!
+        precondition(action.actionHandler?(action) == true && inspections == 3)
+    }
+
+    private static func checkQuickWidths(_ studio: LiveStudioPad) {
+        for tool in LiveStudioTool.allCases {
+            let pane = StudioToolInspector(studio: studio, tool: tool) {}
+            precondition(pane.preferredSize.width <= 236 && pane.preferredSize.height <= 104)
+            guard tool.hasStrokeWidth else { continue }
+            let widths = StudioMarkupStyles.widths(for: tool)
+            precondition(Set(widths).count == 5 && widths.sorted() == widths)
+            for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+                let counts = samplePixels(pane, widths: widths, direction: direction)
+                precondition(counts[0] > 0 && zip(counts, counts.dropFirst()).allSatisfy(<),
+                             "Each \(tool.title) preset needs a progressively thicker sample: \(counts)")
+            }
+        }
+    }
+
+    private static func samplePixels(_ pane: StudioToolInspector, widths: [Double], direction: LayoutDirection) -> [Int] {
+        let size = pane.preferredSize
+        let renderer = ImageRenderer(content: pane.frame(width: size.width, height: size.height)
+            .background(.white).environment(\.colorScheme, .light).environment(\.layoutDirection, direction))
+        renderer.scale = 1
+        let image = renderer.cgImage!
+        let bitmap = Bitmap(image)
+        return widths.indices.map { slot in
+            let position = direction == .rightToLeft ? widths.count - 1 - slot : slot
+            let centerX = 30 + 44 * position
+            let centerY = image.height / 2 - (size.height > 60 ? 22 : 0)
+            var count = 0
+            for y in (centerY - 12)..<(centerY + 12) {
+                for x in (centerX - 12)..<(centerX + 12) {
+                    let p = 4 * (y * image.width + x)
+                    if max(bitmap.data[p], bitmap.data[p + 1], bitmap.data[p + 2]) < 120 { count += 1 }
+                }
+            }
+            return count
+        }
+    }
+
+    private static func checkPopoverArrows() {
+        let safe = CGRect(x: 40, y: 20, width: 900, height: 650)
+        let panel = CGSize(width: 236, height: 104)
+        for (edge, button, direction): (LiveToolbarEdge, CGRect, UIPopoverArrowDirection) in [
+            (.left, CGRect(x: safe.minX, y: safe.midY, width: 44, height: 44), .left),
+            (.right, CGRect(x: safe.maxX - 44, y: safe.midY, width: 44, height: 44), .right),
+            (.top, CGRect(x: safe.midX, y: safe.minY, width: 44, height: 44), .up),
+            (.bottom, CGRect(x: safe.midX, y: safe.maxY - 44, width: 44, height: 44), .down)
+        ] {
+            precondition(edge.quickToolArrow(from: button, in: safe, panel: panel) == direction)
+            precondition(edge.quickToolArrow(from: button, in: button.insetBy(dx: -50, dy: -50), panel: panel) == .any)
         }
     }
 
@@ -60,11 +167,53 @@ private enum StudioInspectorChecks {
         precondition(reopened.values(.pen) == style.values(.pen))
         precondition(reopened.values(.marker).opacity == 0.5 && reopened.values(.marker).cursor == 24)
         precondition(reopened.values(.rectangle) == .initial(.rectangle))
+        precondition(reopened.values(.pen).corners == nil && reopened.values(.pen).arrowTip == nil)
+        for tool in [LiveStudioTool.rectangle, .filledRectangle] {
+            reopened.change(tool, \.corners, to: .beveled)
+        }
+        reopened.change(.arrow, \.arrowTip, to: .filled)
+        reopened.change(.temporaryArrow, \.arrowTip, to: .double)
+        let restored = StudioMarkupStyles(studio: studio, defaults: defaults)
+        for tool in [LiveStudioTool.rectangle, .filledRectangle, .arrow, .temporaryArrow] {
+            let value = restored.values(tool)
+            let mark = value.stroke(from: .init(x: 0.1, y: 0.4), to: .init(x: 0.8, y: 0.7), shape: studio.shapes[tool],
+                                    ink: .red, in: CGSize(width: 200, height: 100))
+            precondition(mark.corners == (mark.shape?.isRectangle == true ? .beveled : nil))
+            precondition(mark.arrowTip == (tool == .arrow ? .filled : tool == .temporaryArrow ? .double : nil))
+            precondition(LiveInk(strokes: [mark]).isValid)
+            let epoch = UUID()
+            let draft = try! JSONEncoder().encode(LiveStudioCommand(kind: "studio.draft", epoch: epoch, stroke: mark))
+            precondition(LiveStudioCommand.read(draft, epoch: epoch)?.stroke == mark)
+            let committed = LiveCanvasInput.fittedSnapshot([], vectors: [mark], isPreview: false)!
+            let received = LiveDisplayInkUpdate.read(committed.bytes)!
+            precondition(!received.isPreview && received.ink.strokes == [mark])
+        }
+        precondition(studio.tool == .pen && restored.values(.pen) == style.values(.pen))
+        restored.change(.arrow, \.arrowTip, to: .open)
+        restored.change(.rectangle, \.corners, to: .square)
+        for tool in [LiveStudioTool.arrow, .rectangle] {
+            let stroke = restored.values(tool).stroke(from: .init(x: 0, y: 0), to: .init(x: 1, y: 1), shape: studio.shapes[tool],
+                                                       ink: .red, in: CGSize(width: 100, height: 80))
+            let fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(stroke)) as! [String: Any]
+            precondition(fields["arrowTip"] == nil && fields["corners"] == nil)
+        }
     }
 
     private struct Bitmap {
         let width: Int
         let data: [UInt8]
+
+        init(_ image: CGImage) {
+            width = image.width
+            var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            pixels.withUnsafeMutableBytes { buffer in
+                let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                                        bytesPerRow: 4 * image.width, space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            data = pixels
+        }
 
         @MainActor init(_ view: UIView) {
             width = Int(view.bounds.width)
@@ -92,11 +241,43 @@ private enum StudioInspectorChecks {
         }
     }
 
+    private static func checkExportPixels(_ studio: LiveStudioPad) {
+        let board = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let capture = studio.feature(StudioCapture.self)!
+        studio.canvasColor = .white
+        var box = LiveInkStroke(points: [.init(x: 0.2, y: 0.2), .init(x: 0.8, y: 0.8)],
+                                width: 0.065, color: [1, 0, 0, 0.5], shape: .filledRectangle)
+        var arrow = LiveInkStroke(points: [.init(x: 0.1, y: 0.5), .init(x: 0.9, y: 0.5)],
+                                  width: box.width, color: box.color, shape: .arrow)
+        let white = UIGraphicsImageRenderer(size: board.size).image { output in
+            UIColor.white.setFill()
+            output.fill(board)
+        }.cgImage!
+        for desktop: CGImage? in [nil, white] {
+            func export(_ mark: LiveInkStroke) -> Bitmap {
+                studio.restoreVectors([mark])
+                return Bitmap(UIImage(data: capture.renderPNG(in: board, desktop: desktop, scale: 1))!.cgImage!)
+            }
+            box.corners = nil
+            precondition(export(box).redInk(x: 21, y: 21) > 120)
+            box.corners = .beveled
+            let cut = export(box)
+            precondition(cut.redInk(x: 21, y: 21) < 5 && cut.redInk(x: 26, y: 27) > 120)
+            arrow.arrowTip = nil
+            let open = export(arrow)
+            arrow.arrowTip = .double
+            precondition(open.redInk(x: 29, y: 61) < 5 && export(arrow).redInk(x: 29, y: 61) > 120)
+            arrow.arrowTip = .filled
+            let filled = export(arrow)
+            precondition(filled.data != open.data && (120...130).contains(filled.redInk(x: 79, y: 50)))
+        }
+    }
+
     private static func checkPreviewPixels() {
         let sample = StudioStrokeSample(frame: CGRect(x: 0, y: 0, width: 180, height: 66))
         sample.ink = .red
         for width in [2, 12, 24] {
-            sample.width = CGFloat(width)
+            sample.values.width = Double(width)
             sample.setNeedsDisplay()
             let bitmap = Bitmap(sample)
             let thickness = (0..<66).filter { bitmap.redInk(x: 85, y: $0) > 210 }.count

@@ -228,26 +228,31 @@ final class LiveStudioPad: ObservableObject {
         if tool != item { select(item) }
         guard let button = toolbar.button(for: item) else { return }
         controller.dismissNativePicker()
-        let content = StudioToolInspector(studio: self, tool: item)
-        let height: CGFloat = switch item {
-        case .cursor: 490
-        case .eraser: 200
-        case .filledRectangle, .filledEllipse: 316
-        default: 420
+        let content = StudioToolInspector(studio: self, tool: item) { [weak self, weak button] in
+            self?.dismissPanel {
+                guard let self, let button else { return }
+                let settings = StudioSettingsPanel(studio: self, tab: .general, detailsFor: item)
+                self.showPanel(settings, from: self.toolbar.anchor(for: button), size: CGSize(width: 668, height: 530))
+            }
         }
-        showPanel(content, from: toolbar.anchor(for: button), size: CGSize(width: 360, height: height))
+        let anchor = toolbar.anchor(for: button)
+        let direction = toolbarEdge.quickToolArrow(from: anchor.convert(anchor.bounds, to: controller.view),
+                                                   in: controller.view.safeAreaLayoutGuide.layoutFrame, panel: content.preferredSize)
+        showPanel(content, from: anchor, size: content.preferredSize, quickArrow: direction)
     }
 
-    private func showPanel<V: View>(_ content: V, from source: UIView, size: CGSize) {
+    private func showPanel<V: View>(_ content: V, from source: UIView, size: CGSize, quickArrow: UIPopoverArrowDirection? = nil) {
         guard source.window != nil, controller.presentedViewController == nil else { return }
         let host = StudioPanelHost(rootView: content)
         host.modalPresentationStyle = .popover
-        host.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
+        host.overrideUserInterfaceStyle = quickArrow == nil ? controller.overrideUserInterfaceStyle : .dark
         // The popover constrains this ideal size to the current window as Split View or Stage Manager resizes.
         host.preferredContentSize = size
         if let popover = host.popoverPresentationController {
             popover.sourceView = source
             popover.sourceRect = source.bounds
+            popover.permittedArrowDirections = quickArrow ?? .any
+            if quickArrow != nil { popover.backgroundColor = StudioRailStyle.graphite }
             popover.delegate = host
         }
         panel = host
@@ -300,8 +305,8 @@ final class LiveStudioPad: ObservableObject {
         let p = CanvasInk.point(location, in: size)
         if phase == .began { anchor = p; lastDraftSent = -.infinity }
         guard let anchor else { return }
-        let stroke = LiveInkStroke(points: [anchor, p], width: CanvasInk.width(currentStyle.width, in: size),
-                                   color: CanvasInk.color(color, opacity: currentStyle.opacity), shape: shape)
+        let style = feature(StudioMarkupStyles.self)?.values(tool) ?? .initial(tool)
+        let stroke = style.stroke(from: anchor, to: p, shape: shape, ink: color, in: size)
         if phase == .ended {
             cancelDraft()
             if tool != .temporaryArrow, anchor != p, vectors.count + canvas.drawing.strokes.count < LiveInk.maximumStrokes {

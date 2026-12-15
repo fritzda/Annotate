@@ -10,22 +10,36 @@ enum StudioSettingsTab: String, CaseIterable {
 struct StudioSettingsPanel: View {
     @ObservedObject var studio: LiveStudioPad
     @State private var tab: StudioSettingsTab
+    @State private var detailedTool: LiveStudioTool?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(studio: LiveStudioPad, tab: StudioSettingsTab) {
+    init(studio: LiveStudioPad, tab: StudioSettingsTab, detailsFor tool: LiveStudioTool? = nil) {
         self.studio = studio
         _tab = State(initialValue: tab)
+        _detailedTool = State(initialValue: tool)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 7) {
-                StudioPanelHeader(title: "Settings")
-                Picker("Settings section", selection: $tab) {
-                    ForEach(StudioSettingsTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Group {
+                if detailedTool != nil {
+                    HStack(spacing: 4) {
+                        Button { detailedTool = nil } label: {
+                            Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Back to Settings")
+                        StudioPanelHeader(title: "Detailed Tool Controls")
+                    }
+                } else {
+                    VStack(spacing: 7) {
+                        StudioPanelHeader(title: "Settings")
+                        Picker("Settings section", selection: $tab) {
+                            ForEach(StudioSettingsTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("studio.settingsTabs")
+                    }
                 }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("studio.settingsTabs")
             }
             .padding(.horizontal, 17).padding(.top, 6).padding(.bottom, 12)
 
@@ -33,15 +47,20 @@ struct StudioSettingsPanel: View {
                 let wide = geometry.size.width >= 570 && !typeSize.isAccessibilitySize
                 ScrollView {
                     Group {
-                        switch tab {
-                        case .general: general(twoColumns: wide)
-                        case .gestures: StudioGestureSettings(studio: studio, twoColumns: wide)
-                        case .files: fileActions
+                        if let tool = Binding($detailedTool) {
+                            StudioDetailedToolControls(studio: studio, tool: tool, twoColumns: wide)
+                        } else {
+                            switch tab {
+                            case .general: general(twoColumns: wide)
+                            case .gestures: StudioGestureSettings(studio: studio, twoColumns: wide)
+                            case .files: fileActions
+                            }
                         }
                     }
                     .padding(.horizontal, 14).padding(.bottom, 14)
                 }
                 .id(tab)
+                .id(detailedTool != nil)
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
@@ -85,6 +104,17 @@ struct StudioSettingsPanel: View {
                                     range: 0.5...3, format: { "\($0.formatted(.number.precision(.fractionLength(1))))×" },
                                     identifier: "studio.hoverSize")
             }
+            Divider()
+            Button { detailedTool = studio.tool } label: {
+                HStack {
+                    Label("Detailed Tool Controls", systemImage: "slider.horizontal.3")
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .accessibilityIdentifier("studio.openDetailedToolControls")
         }
     }
 
