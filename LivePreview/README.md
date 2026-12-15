@@ -32,6 +32,20 @@ The Mac display picker stays available during a share. Choosing a different moni
 
 The Mac connection picker can move an active share between **Local Wi-Fi** and **Nearby Wi-Fi**. The direct cable build also offers **USB-C Cable**. The iPad receives the new invitation over its existing authenticated connection and authenticates again before video resumes. A remembered iPad can request the current route after the old connection has gone away.
 
+## Control a slideshow
+
+Start the slideshow on the shared Mac display. On iPad, tap **Presentation mode** in the Studio rail or **More tools and actions**. Bring the audience’s slideshow forward on the Mac, open the Annotate Live menu bar icon and choose **Allow iPad Slide Control**. Use the directly distributed host and allow Annotate Live in **System Settings → Privacy & Security → Accessibility**. Keynote and PowerPoint also use **Automation** permission for the chosen app. If a system permission prompt takes focus, return to the slideshow and choose the menu command again.
+
+Tap the on-canvas left or right arrow to take one presentation step. Keynote receives its document’s **Show Next** or **Show Previous** command. PowerPoint receives **Go to Next Slide** or **Go to Previous Slide** on the approved presentation’s slide show view. Google Slides uses the previous and next controls belonging to the active slideshow. If a minimal browser player hides those controls, open its regular slideshow or reveal the controls in the lower-left corner. [Keynote playback shortcuts](https://support.apple.com/guide/keynote/keyboard-shortcuts-tanfde4a3e6d/15.4/mac/1.0) · [PowerPoint slide show controls](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.presentation.slideshowwindow) · [Google Slides presentation controls](https://support.google.com/docs/answer/1696787?hl=en)
+
+Drawing stays available in presentation mode. Existing marks stay on the canvas as you step through slides. Tap **End presentation mode** on iPad or **Stop iPad Slide Control** on the Mac to turn off the arrows. Switching windows, editing a browser address, freezing video, changing displays or disconnecting ends the Mac grant. Return to the audience window and approve it again to resume.
+
+Run the isolated slide control fixtures from a logged-in Mac desktop session.
+
+```sh
+sh LivePreview/Tests/check-slides.sh /tmp/annotate-slide-checks
+```
+
 ## Control the Mac cursor
 
 Use the directly distributed Mac host for cursor control. Build it with `LIVE_MAC_PROFILE=direct-cable` for either Wi-Fi or USB. Apple lists cross-app assistive Accessibility among the App Sandbox restrictions. [Apple’s App Sandbox guidance](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox)

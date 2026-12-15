@@ -10,6 +10,7 @@
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSScreenCaptureUsageDescription</key><string>Share the selected display with your paired iPad so you can draw on it.</string>
+<key>NSAppleEventsUsageDescription</key><string>Control the Keynote or PowerPoint slideshow you approve for your paired iPad on the shared display.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Send live video and receive Pencil annotations from your paired iPad over your local network.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Connect directly to your paired iPad to send the selected display and receive Pencil annotations over Bluetooth.</string>
 <key>NSBonjourServices</key><array><string>_annotatelive._tcp</string><string>_annotatepair._tcp</string></array>

@@ -26,6 +26,8 @@ xcrun --sdk macosx swiftc -target arm64-apple-macosx14.0 -swift-version 6 -O -pa
 set --
 if [ "${LIVE_MAC_PROFILE:-sandbox}" = sandbox ]; then
     set -- --entitlements "$base/Mac/LiveMac.entitlements"
+else
+    set -- --entitlements "$base/Mac/LiveMacDirect.entitlements"
 fi
 codesign --force --timestamp=none --options runtime --sign "${LIVE_SIGN_IDENTITY:--}" "$@" "$app"
 codesign --verify --strict "$app"

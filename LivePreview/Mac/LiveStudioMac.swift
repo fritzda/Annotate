@@ -24,6 +24,12 @@ final class LiveStudioMac {
     var menuItems: [NSMenuItem] { features.flatMap { $0.menuItems() } }
     var trackpad: StudioMacTrackpad? { features.compactMap { $0 as? StudioMacTrackpad }.first }
     var cursorControl: NSButton? { trackpad?.displayButton }
+    private var slides: StudioMacSlides? { features.compactMap { $0 as? StudioMacSlides }.first }
+
+    func controlVideoChanged() {
+        trackpad?.displayChanged()
+        slides?.displayChanged()
+    }
 
     init(host: HostWindow) {
         self.host = host
@@ -56,6 +62,6 @@ final class LiveStudioMac {
 @MainActor
 enum LiveStudioMacFeatures {
     static let types: [any LiveStudioMacFeature.Type] = [
-        StudioMacTrackpad.self, StudioMacVisibility.self, StudioMacClear.self, StudioMacToolbar.self
+        StudioMacTrackpad.self, StudioMacSlides.self, StudioMacVisibility.self, StudioMacClear.self, StudioMacToolbar.self
     ]
 }

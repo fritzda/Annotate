@@ -899,7 +899,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let medium = activeRoute.map { " over " + $0.title } ?? ""
                 setState("live", "Sharing \(doc.grant.name)\(medium).")
                 if newlyActive { onStudioDisplayChange?(handle, peer) }
-                else { studio?.trackpad?.displayChanged() } // first fresh picture after resuming this same epoch
+                else { studio?.controlVideoChanged() } // first fresh picture after resuming this same epoch
             } else { writeReport() }
         }
         if frozenGrantWatch == nil {
@@ -955,7 +955,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             documents.videoFrozen = true
-            studio?.trackpad?.displayChanged()
+            studio?.controlVideoChanged()
             if automatic, routeCandidate != nil {
                 cancelRouteCandidate()
                 route.isEnabled = true
