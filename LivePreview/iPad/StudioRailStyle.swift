@@ -11,13 +11,13 @@ enum StudioRailStyle {
     static let lime = UIColor(red: 0.85, green: 0.93, blue: 0.56, alpha: 1)
     static let selection = UIColor(red: 0.25, green: 0.30, blue: 0.22, alpha: 1)
 
-    static let symbol = UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)
+    static let symbol = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
 
     static func apply(to dock: UIScrollView) {
         dock.overrideUserInterfaceStyle = .dark
         dock.backgroundColor = graphite
         dock.tintColor = glyph
-        dock.layer.cornerRadius = 13
+        dock.layer.cornerRadius = 10
         dock.layer.cornerCurve = .continuous
         dock.layer.borderColor = border.cgColor
         dock.layer.borderWidth = 1

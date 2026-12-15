@@ -201,7 +201,7 @@ final class LiveStudioPad: ObservableObject {
         }
         controller.positionSettings(in: ready ? toolbar : nil)
         scroll.isHidden = !ready
-        surface.toolbarInset = ready ? 54 : 0
+        surface.toolbarInset = ready ? toolbar.thickness + 6 : 0
         applyVisibility()
         toolbar.selected(tool)
         for feature in features { feature.refresh() }
@@ -347,6 +347,11 @@ final class LiveStudioPad: ObservableObject {
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragToolbar(_:)))
         grip.addGestureRecognizer(drag)
         scroll.panGestureRecognizer.require(toFail: drag)
+        parent.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { [weak self] (_: UIView, _) in
+            guard let self else { return }
+            layoutToolbar(at: toolbarEdge)
+            refresh()
+        }
         surface.onSizeChange = { [weak self] in self?.fitToolbar() }
         layoutToolbar(at: edgePreference.value)
     }
@@ -415,7 +420,7 @@ final class LiveStudioPad: ObservableObject {
             dockConstraints += [
                 scroll.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
                 scroll.widthAnchor.constraint(lessThanOrEqualTo: surface.widthAnchor, constant: -2 * inset),
-                scroll.heightAnchor.constraint(equalToConstant: 48), toolbar.heightAnchor.constraint(equalTo: frame.heightAnchor),
+                scroll.heightAnchor.constraint(equalToConstant: toolbar.thickness), toolbar.heightAnchor.constraint(equalTo: frame.heightAnchor),
                 edge == .top ? scroll.topAnchor.constraint(equalTo: surface.topAnchor, constant: 3)
                              : scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -3)
             ]
@@ -423,7 +428,7 @@ final class LiveStudioPad: ObservableObject {
             dockConstraints += [
                 scroll.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
                 scroll.heightAnchor.constraint(lessThanOrEqualTo: surface.heightAnchor, constant: -2 * inset),
-                scroll.widthAnchor.constraint(equalToConstant: 48), toolbar.widthAnchor.constraint(equalTo: frame.widthAnchor),
+                scroll.widthAnchor.constraint(equalToConstant: toolbar.thickness), toolbar.widthAnchor.constraint(equalTo: frame.widthAnchor),
                 edge == .left ? scroll.leftAnchor.constraint(equalTo: surface.leftAnchor, constant: 3)
                               : scroll.rightAnchor.constraint(equalTo: surface.rightAnchor, constant: -3)
             ]

@@ -3,8 +3,14 @@ import UIKit
 /// Keeps the tools, ink colors and commands on the dock within the current window's usable edge.
 @MainActor
 final class StudioToolbarContents: UIStackView {
-    static let targetSize: CGFloat = 44
-    static let endPadding: CGFloat = 6
+    static let endPadding: CGFloat = 3
+
+    static func targetSize(in traits: UITraitCollection, swatch: Bool = false) -> CGFloat {
+        if traits.preferredContentSizeCategory.isAccessibilityCategory { return 44 }
+        return swatch ? 28 : 34
+    }
+
+    var thickness: CGFloat { Self.targetSize(in: studio.controller.traitCollection) + 4 }
     private unowned let studio: LiveStudioPad
     let grip = UIButton(type: .system)
     private let files = UIButton(type: .system)
@@ -33,7 +39,7 @@ final class StudioToolbarContents: UIStackView {
         self.studio = studio
         super.init(frame: .zero)
         alignment = .center
-        spacing = 2
+        spacing = 1
         selectionMark.backgroundColor = StudioRailStyle.lime
         selectionMark.isAccessibilityElement = false
         selectionMark.isUserInteractionEnabled = false
@@ -86,11 +92,19 @@ final class StudioToolbarContents: UIStackView {
         fit()
     }
 
-    static func sizeTarget(_ view: UIView) {
-        NSLayoutConstraint.activate([
-            view.widthAnchor.constraint(equalToConstant: targetSize),
-            view.heightAnchor.constraint(equalToConstant: targetSize)
-        ])
+    static func sizeTarget(_ view: UIView, swatch: Bool = false) {
+        let size = targetSize(in: view.traitCollection, swatch: swatch)
+        let width = view.widthAnchor.constraint(equalToConstant: size)
+        let height = view.heightAnchor.constraint(equalToConstant: size)
+        width.identifier = "studio.railButtonSize"
+        height.identifier = "studio.railButtonSize"
+        NSLayoutConstraint.activate([width, height])
+    }
+
+    private static func resizeTarget(_ view: UIView, to size: CGFloat) {
+        for constraint in view.constraints where constraint.identifier == "studio.railButtonSize" && constraint.constant != size {
+            constraint.constant = size
+        }
     }
 
     func selected(_ item: LiveStudioTool) {
@@ -167,9 +181,10 @@ final class StudioToolbarContents: UIStackView {
         guard let inks else { return }
         let edge = studio.toolbarEdge
         let length = edge.horizontal ? studio.surface.bounds.width : studio.surface.bounds.height
-        // The scroll view sits 6 pt inside each end of the surface and pads its content by another 6.
-        let usable = max(0, length - 4 * Self.endPadding)
-        let slots = length > 0 ? Int((usable + spacing) / (Self.targetSize + spacing)) : Int.max
+        // Leave canvas at both ends instead of filling the whole edge with secondary commands.
+        let target = Self.targetSize(in: studio.controller.traitCollection)
+        let usable = max(0, length * 0.74 - 4 * Self.endPadding)
+        let slots = length > 0 ? Int((usable + spacing) / (target + spacing)) : Int.max
         let gear = studio.controller.settingsButton
         let settings = gear.superview === self ? [gear] : []
         let fullCount = 1 + tools.count + history.count + inks.fullSlotCount + commands.count + 1 + settings.count
@@ -179,6 +194,15 @@ final class StudioToolbarContents: UIStackView {
                 + [inks.toolbarGroup(slots: inks.fullSlotCount)] + commands + [files] + settings
         } else {
             visible = compact(slots: slots, inks: inks, settings: settings)
+        }
+        let swatches = inks.toolbarGroup()
+        for view in visible {
+            if view === swatches {
+                let size = Self.targetSize(in: studio.controller.traitCollection, swatch: true)
+                for swatch in swatches.arrangedSubviews { Self.resizeTarget(swatch, to: size) }
+            } else {
+                Self.resizeTarget(view, to: target)
+            }
         }
         replaceToolbarItems(with: visible)
         positionSelectionMark(at: edge)

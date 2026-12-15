@@ -45,7 +45,7 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         compact.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
             complete(self?.inkMenu().children ?? [])
         }])
-        [add, chooser, compact].forEach(StudioToolbarContents.sizeTarget)
+        for button in [add, chooser, compact] { StudioToolbarContents.sizeTarget(button, swatch: true) }
         updateButtons()
     }
 
@@ -86,7 +86,7 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
             control.accessibilityHint = "Touch and hold for palette options."
             control.addAction(UIAction { [weak self] _ in self?.select(index) }, for: .touchUpInside)
             control.menu = deferredMenu(for: index)
-            StudioToolbarContents.sizeTarget(control)
+            StudioToolbarContents.sizeTarget(control, swatch: true)
             buttons.append(control)
         }
         for (index, control) in buttons.enumerated() {
@@ -267,9 +267,9 @@ private final class InkSwatchButton: UIButton {
         }
         if showsMenuAsPrimaryAction {
             let chevron = UIBezierPath()
-            chevron.move(to: CGPoint(x: bounds.midX + 9, y: bounds.midY + 10))
-            chevron.addLine(to: CGPoint(x: bounds.midX + 12, y: bounds.midY + 13))
-            chevron.addLine(to: CGPoint(x: bounds.midX + 15, y: bounds.midY + 10))
+            chevron.move(to: CGPoint(x: bounds.midX + 5, y: bounds.midY + 8))
+            chevron.addLine(to: CGPoint(x: bounds.midX + 8, y: bounds.midY + 11))
+            chevron.addLine(to: CGPoint(x: bounds.midX + 11, y: bounds.midY + 8))
             chevron.lineWidth = 1.5
             chevron.lineCapStyle = .round
             chevron.lineJoinStyle = .round

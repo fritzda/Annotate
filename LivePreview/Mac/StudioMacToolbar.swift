@@ -40,16 +40,21 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
         color.color = .systemRed
         color.setAccessibilityLabel("Mac ink color")
         width.setAccessibilityLabel("Mac line width")
-        width.widthAnchor.constraint(equalToConstant: 78).isActive = true
+        width.widthAnchor.constraint(equalToConstant: 62).isActive = true
         position.addItems(withTitles: LiveToolbarEdge.allCases.map(\.title))
         position.setAccessibilityLabel("Toolbar position")
         position.toolTip = "Dock the annotation toolbar"
         position.target = self
         position.action = #selector(changePosition)
-        let items: [NSView] = [mode, tool, color, NSTextField(labelWithString: "Width"), width]
+        let widthLabel = NSTextField(labelWithString: "Width")
+        widthLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let strokeSize = NSStackView(views: [widthLabel, width])
+        strokeSize.spacing = 3
+        for control in [mode as NSControl, tool, color, width, position] { control.controlSize = .small }
+        let items: [NSView] = [mode, tool, color, strokeSize]
         (items + studio.historyControls + [position]).forEach(controls.addArrangedSubview)
-        controls.edgeInsets = .init(top: 9, left: 12, bottom: 9, right: 12)
-        controls.spacing = 8
+        controls.edgeInsets = .init(top: 4, left: 5, bottom: 4, right: 5)
+        controls.spacing = 3
         panel.contentView = controls
         orientControls()
     }
