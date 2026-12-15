@@ -93,6 +93,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     var activeDisplayID: UUID? { selection.active?.id }
     var activeDisplayDocumentID: UUID? { selection.active?.documentID }
     var activeDisplayEpoch: UUID? { selection.active == nil ? nil : selection.lastEpoch }
+    var cursorVideoStatus: String? { playback.cursorVideoStatus }
     private var liveStatus: String {
         guard let display = selection.active else { return "Live" }
         return playback.phase == .unavailable ? "Live · \(display.name)" : display.name
@@ -615,7 +616,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         let first = !displayReady
         let resumed = playback.phase == .waitingForFreshFrame
         playback.didPresent()
-        if resumed { updateVideoButton() }
+        if resumed { updateControls() }
         report.record.renderedFrames += 1
         if let signature {
             let changed = lastSignature.map { $0 != signature } ?? false
@@ -739,7 +740,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             surface.video?.hold()
             stopDecoder()
         }
-        updateVideoButton()
+        updateControls()
         report?.save(immediately: true)
         let control = LiveVideoControl(kind: .request, epoch: epoch, mode: mode)
         if let bytes = try? JSONEncoder().encode(control) { link.sendControl(bytes) }
@@ -849,8 +850,8 @@ private extension LiveCanvasController {
                 report?.record.phase = "frozen"
             }
             if playback.phase == .waitingForFreshFrame { surface.video?.resume() }
-            updateVideoButton()
             if displayReady { statusLabel.text = liveStatus }
+            updateControls()
             report?.save(immediately: true)
         } else if let policy = LiveRouteHandoff.policy(in: bytes) {
             if report?.record.runID == policy.run.uuidString { pairing.setAutomatic(policy.automatic, run: policy.run) }

@@ -15,6 +15,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     private var grant: TrackpadGrant?
     private var accessStatus: TrackpadAccessStatus = .off
     private var requestedEpoch: UUID?
+    private var resumeDrawingGestures = false
     private var epoch: UUID?
     private var sequence: UInt64 = 0
     private var activeTool: LiveStudioTool?
@@ -60,8 +61,9 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         if command.flag == false, let data = command.payload, data.count <= 64 {
             accessStatus = (try? JSONDecoder().decode(TrackpadAccessStatus.self, from: data)) ?? .off
         }
+        if command.flag == false, accessStatus == .off || accessStatus == .declined { resumeDrawingGestures = false }
         epoch = command.epoch
-        requestedEpoch = command.epoch
+        requestedEpoch = studio.controller.cursorVideoStatus != nil && accessStatus != .declined ? nil : command.epoch
         sequence = 0
         studio.refresh()
         return true
@@ -70,19 +72,27 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     func refresh() {
         let wasCursor = activeTool == .cursor
         let sameEpoch = epoch == studio.controller.activeDisplayEpoch
-        let enabled = sameEpoch && studio.ready && studio.showsDesktop && grant != nil && (studio.tool == .cursor || always.value)
+        let currentPicture = studio.controller.cursorVideoStatus == nil
+        let enabled = sameEpoch && currentPicture && studio.ready && studio.showsDesktop && grant != nil &&
+            (studio.tool == .cursor || always.value)
         if !sameEpoch || activeTool != studio.tool || isAlways != always.value || !enabled && recognizer.isEnabled {
             invalidateTouches()
         }
-        if !sameEpoch {
+        let lostApproval = !currentPicture && (grant != nil || accessStatus == .awaitingApproval ||
+                                                accessStatus == .accessibility || accessStatus == .resumeVideo)
+        if !sameEpoch { resumeDrawingGestures = false }
+        else if lostApproval { resumeDrawingGestures = always.value }
+        if !sameEpoch || lostApproval {
             grant = nil
             accessStatus = .off
             requestedEpoch = nil
             epoch = studio.controller.activeDisplayEpoch
         }
-        if studio.ready, studio.showsDesktop, let epoch, grant == nil, requestedEpoch != epoch,
-           studio.tool == .cursor || always.value && !isAlways {
+        if currentPicture, studio.ready, studio.showsDesktop, let epoch, grant == nil, requestedEpoch != epoch,
+           studio.tool == .cursor || always.value && (!isAlways || resumeDrawingGestures) {
+            resumeDrawingGestures = false
             requestedEpoch = epoch
+            accessStatus = .awaitingApproval
             studio.send("trackpadRequest")
         }
         activeTool = studio.tool
@@ -90,7 +100,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         let cursor = studio.tool == .cursor
         if cursor {
             let message = studio.showsDesktop
-                ? (grant.map { "Cursor · " + $0.app } ?? accessStatus.guidance)
+                ? (grant.map { "Cursor · " + $0.app } ?? accessGuidance)
                 : "Choose Live Mac Display to use the cursor"
             studio.controller.showCursorStatus(message)
         } else if wasCursor { studio.controller.showCursorStatus(nil) }
@@ -129,7 +139,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     }
 
     var controlledApp: String? { grant?.app }
-    var accessGuidance: String { accessStatus.guidance }
+    var accessGuidance: String { studio.controller.cursorVideoStatus ?? accessStatus.guidance }
     var gesturesWhileDrawing: Bool {
         get { always.value }
         set {
@@ -191,7 +201,8 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     }
 
     private func send(_ action: TrackpadAction, at point: CGPoint, id: UUID = UUID(), dx: Double = 0, dy: Double = 0) {
-        guard studio.ready, let grant, let epoch, epoch == studio.controller.activeDisplayEpoch,
+        guard studio.ready, action == .cancel || studio.controller.cursorVideoStatus == nil,
+              let grant, let epoch, epoch == studio.controller.activeDisplayEpoch,
               let bounds = recognizer.view?.bounds,
               let input = TrackpadInput(action: action, at: point, in: bounds, grant: grant.id, gesture: id,
                                         sequence: sequence + 1, dx: dx, dy: dy),

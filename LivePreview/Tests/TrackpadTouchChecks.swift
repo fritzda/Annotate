@@ -7,6 +7,8 @@ import UIKit.UIGestureRecognizerSubclass
 final class LiveStudioPad {
     final class Controller {
         var activeDisplayEpoch: UUID? = UUID()
+        var playback = LiveVideoPlayback()
+        var cursorVideoStatus: String? { playback.cursorVideoStatus }
         var status: String?
         func showCursorStatus(_ message: String?) { status = message }
     }
@@ -21,7 +23,10 @@ final class LiveStudioPad {
     var refreshFeature: (() -> Void)?
 
     init() { canvas.frame = board.bounds; board.addSubview(canvas) }
-    func refresh() { refreshFeature?() }
+    func refresh() {
+        canvas.drawingGestureRecognizer.isEnabled = ready && tool.isPencilKit
+        refreshFeature?()
+    }
     func send(_ kind: String, payload: Data? = nil) {
         controls.append(LiveStudioCommand(kind: "studio." + kind, epoch: controller.activeDisplayEpoch!, payload: payload))
     }
@@ -99,9 +104,58 @@ private enum TrackpadTouchChecks {
             let exchange = [studio.controls[0], approval] + commands
             try encoder.encode(exchange.map(encoder.encode)).write(to: URL(fileURLWithPath: output))
         }
+        studio.controller.playback.accept(.live)
+        precondition(studio.controller.playback.requestToggle() == .frozen)
+        feature.refresh()
+        precondition(!recognizer.isEnabled && feature.controlledApp == nil && studio.ready,
+                     "Frozen video kept OS input armed on a drawable canvas")
+        precondition(feature.receive(approval) && !recognizer.isEnabled, "An in-flight grant armed the frozen picture")
+        precondition(studio.controller.status?.contains("Resume") == true)
+        studio.controller.playback.accept(.frozen)
+        precondition(studio.controller.playback.requestToggle() == .live)
+        studio.controller.playback.accept(.live)
+        feature.refresh()
+        precondition(!recognizer.isEnabled && studio.controller.status?.contains("fresh Mac picture") == true)
+        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 1)
+        studio.controller.playback.didPresent()
+        feature.refresh()
+        feature.refresh()
+        precondition(!recognizer.isEnabled && studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 2,
+                     "A fresh picture must request local approval only once")
+        let next = LiveStudioCommand(kind: "studio.trackpadGrant", epoch: epoch, flag: true,
+                                     payload: try encoder.encode(TrackpadGrant(id: UUID(), app: "New approval")))
+        precondition(feature.receive(next) && recognizer.isEnabled && feature.controlledApp == "New approval")
         let revoked = LiveStudioCommand(kind: "studio.trackpadGrant", epoch: epoch, flag: false)
         precondition(feature.receive(revoked) && !recognizer.isEnabled)
-        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 1)
-        print("PASS cursor requests local approval once, reports permission status, preserves grants in flight, and sends UIKit move and scroll controls")
+        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 2)
+        precondition(feature.receive(next))
+        studio.tool = .pen
+        feature.gesturesWhileDrawing = true
+        defer { feature.gesturesWhileDrawing = false }
+        precondition(recognizer.isEnabled && studio.canvas.drawingGestureRecognizer.isEnabled)
+        precondition(studio.controller.playback.requestToggle() == .frozen)
+        feature.refresh()
+        precondition(!recognizer.isEnabled && studio.tool == .pen && studio.canvas.drawingGestureRecognizer.isEnabled)
+        studio.controller.playback.accept(.frozen)
+        precondition(studio.controller.playback.requestToggle() == .live)
+        studio.controller.playback.accept(.live)
+        studio.controller.playback.didPresent()
+        feature.refresh()
+        feature.refresh()
+        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 3,
+                     "Previously enabled gestures while drawing lost their opportunity to request fresh approval")
+        let keptOff = LiveStudioCommand(kind: "studio.trackpadGrant", epoch: epoch, flag: false,
+                                        payload: try encoder.encode(TrackpadAccessStatus.declined))
+        precondition(feature.receive(keptOff))
+        precondition(studio.controller.playback.requestToggle() == .frozen)
+        feature.refresh()
+        studio.controller.playback.accept(.frozen)
+        precondition(studio.controller.playback.requestToggle() == .live)
+        studio.controller.playback.accept(.live)
+        studio.controller.playback.didPresent()
+        studio.tool = .cursor
+        feature.refresh()
+        precondition(!recognizer.isEnabled && studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 3)
+        print("PASS UIKit cursor and scroll delivery, frozen drawing, fresh-frame approval, Always On resumption and Keep Off")
     }
 }

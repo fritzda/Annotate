@@ -114,6 +114,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var activeDisplayHandle: UUID? { documents.selection }
     var activeDisplayEpoch: UUID? { state == "live" ? documents.epoch : nil }
     var activeScreen: NSScreen? { documents.active?.grant.authorizedScreen() }
+    var cursorDisplayEpoch: UUID? { !documents.videoFrozen && offeredFirstPicture ? activeDisplayEpoch : nil }
     var cursorPeerName: String? { sharePeer?.isRemembered == true ? pairing.peer?.name : nil }
     var activeDrawing: LiveInk? { documents.active?.drawing }
     var activeHistory: LiveInkHistory? { documents.active?.history }
@@ -898,6 +899,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let medium = activeRoute.map { " over " + $0.title } ?? ""
                 setState("live", "Sharing \(doc.grant.name)\(medium).")
                 if newlyActive { onStudioDisplayChange?(handle, peer) }
+                else { studio?.trackpad?.displayChanged() } // first fresh picture after resuming this same epoch
             } else { writeReport() }
         }
         if frozenGrantWatch == nil {
@@ -953,6 +955,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             documents.videoFrozen = true
+            studio?.trackpad?.displayChanged()
             if automatic, routeCandidate != nil {
                 cancelRouteCandidate()
                 route.isEnabled = true

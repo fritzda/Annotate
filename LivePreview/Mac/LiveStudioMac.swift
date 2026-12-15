@@ -22,9 +22,8 @@ final class LiveStudioMac {
     private(set) lazy var history = StudioMacHistory(studio: self)
     var historyControls: [NSButton] { history.buttons }
     var menuItems: [NSMenuItem] { features.flatMap { $0.menuItems() } }
-    var cursorControl: NSButton? {
-        features.compactMap { $0 as? StudioMacTrackpad }.first?.displayButton
-    }
+    var trackpad: StudioMacTrackpad? { features.compactMap { $0 as? StudioMacTrackpad }.first }
+    var cursorControl: NSButton? { trackpad?.displayButton }
 
     init(host: HostWindow) {
         self.host = host
