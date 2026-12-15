@@ -444,7 +444,11 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }, onError: { [weak self, weak server] reason in
             guard let self, let server, current == id else { return }
             if routeCandidate === server { routeFailed(reason) }
-            else if listener === server, routeCandidate == nil { finish(reason, failed: true) }
+            else if listener === server, routeCandidate == nil {
+                if choice == .local, state == "paused" {
+                    setState("paused", "Local Wi-Fi is unavailable. Choose a connection for a fresh invitation.")
+                } else { finish(reason, failed: true) }
+            }
         })
     }
 
@@ -632,9 +636,16 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let canResume = listener?.beginResumeWindow() == true
         guard current == id else { return }
-        guard canResume || routeCandidate != nil else { finish("The iPad disconnected. Start sharing again to reconnect."); return }
+        // A direct listener bound to the previous Wi-Fi address can go away before
+        // Network.framework reports the new address. The same local lease bounds a
+        // user-requested replacement even when that old listener cannot accept a return.
+        guard canResume || routeCandidate != nil || activeRoute == .local else {
+            finish("The iPad disconnected. Start sharing again to reconnect.")
+            return
+        }
         capturePhase = "paused"
-        setState("paused", "Waiting for iPad to return")
+        setState("paused", canResume || routeCandidate != nil ? "Waiting for iPad to return" :
+                    "Local Wi-Fi changed. Choose a connection for a fresh invitation.")
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         pausedDisplayWatch = Task { [weak self] in
             while !Task.isCancelled {
