@@ -33,10 +33,19 @@ import AppKit
         var originalDocument = true
         var resumeChecks = 0
         var actions = [SlideDirection]()
+        var location: SlideWindowObservation?
+        var stability = SlideWindowStability()
+        var now = ContinuousClock.now
         func allowsForeground(_ pid: pid_t) -> Bool { focused }
         func availability(resuming: Bool) -> SlideAvailability {
             guard windowOpen else { return .ended(SlideApprovalFailure(.windowMoved, "Fixture window closed.")) }
             guard focused else { return .paused("Fixture switched apps.") }
+            if let location {
+                switch stability.check(location, resuming: resuming, now: now) {
+                case .ready: break
+                case let other: return other
+                }
+            }
             if resuming {
                 resumeChecks += 1
                 guard originalDocument else { return .ended(SlideApprovalFailure(.nativeIdentity, "Fixture deck replaced.")) }
@@ -69,6 +78,9 @@ import AppKit
         precondition(SlideWindowList.onScreen.number(pid: 123, frame: frame, title: title, in: [row]) == 41)
         precondition(SlideWindowList.onScreen.number(pid: 123, frame: frame, title: title, in: [row, row]) == nil)
         precondition(SlideWindowList.localPicker.number(pid: 123, frame: frame.offsetBy(dx: 2400, dy: 0), title: title, in: [row]) == nil)
+        let binding = SlideWindowBinding(pid: 123, number: 41, display: frame, nativeTitle: title, matchesServerTitle: true)
+        let transition = SlideWindowTransitionChecks(binding: binding, frame: frame, row: row, title: title)
+        transition.run()
         let studio = LiveStudioMac(), player = Player(), epoch = studio.host.activeDisplayEpoch!
         let badRequest = LiveStudioCommand(kind: "studio.slideRequest", epoch: epoch, flag: true, payload: Data([1]))
         let oversized = LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: Data(repeating: 1, count: 1024))
@@ -129,6 +141,42 @@ import AppKit
         feature.approvalButton.performClick(nil)
         try step(buttonGrant, 2, .next, epoch: epoch)
         precondition(studio.replies.last?.status == .stopped && player.actions.isEmpty)
+        // Command-Tab can return an off-display AX frame for one read while WindowServer still
+        // identifies the very same on-screen window. No arrow may travel on the withdrawn grant.
+        player.location = transition.sample(frame)
+        allowLocally()
+        let beforeTransition = studio.replies.last!.grant!
+        player.location = transition.sample(frame.offsetBy(dx: 2100, dy: 0))
+        try step(beforeTransition, 1, .next, epoch: epoch)
+        precondition(studio.replies.last?.status == .waitingForAudience && player.actions.isEmpty)
+        player.location = transition.sample(frame)
+        request()
+        precondition(studio.replies.last?.grant == nil, "A single good frame cannot prove a finished Spaces transition.")
+        player.now += .milliseconds(450)
+        request()
+        let afterTransition = studio.replies.last!.grant!
+        precondition(afterTransition != beforeTransition)
+        try step(beforeTransition, 2, .next, epoch: epoch)
+        precondition(player.actions.isEmpty)
+        try step(afterTransition, 1, .next, epoch: epoch)
+        precondition(player.actions == [.next])
+        player.actions.removeAll()
+        var newAudience = row
+        newAudience[kCGWindowNumber as String] = UInt32(88)
+        player.location = binding.observation(axFrame: frame, axTitle: title, rows: [newAudience])
+        request()
+        precondition(studio.replies.last?.status == .waitingForAudience)
+        for _ in 0..<6 {
+            player.now += .milliseconds(450)
+            request()
+        }
+        precondition(studio.replies.last?.status == .windowMoved && feature.approvalButton.toolTip?.contains("start Slide Show again") == true)
+        player.location = transition.sample(frame)
+        request()
+        try step(afterTransition, 2, .next, epoch: epoch)
+        precondition(studio.replies.last?.grant == nil && player.actions.isEmpty)
+        player.location = nil
+        player.resumeChecks = 0
         for reason in [SlideAccess.windowMoved, .offscreen, .activateWindow, .afterConsent, .nativeInactive, .nativeIdentity, .nativeQuery] {
             player.failure = SlideApprovalFailure(reason, "Local stage marker.")
             feature.approvalButton.performClick(nil)
@@ -261,6 +309,6 @@ import AppKit
         player.focused = true
         request()
         precondition(studio.replies.last?.grant == nil)
-        print("PASS local chooser, isolated Spaces, native focus handoff, pause, automatic fresh grant on return, stale step rejection, deck/window identity, Stop and freeze")
+        print("PASS local chooser, native handoff, transient AX/WindowServer geometry and titles, fresh grant after return, closed/moved/replaced windows, stale steps, Stop and freeze")
     }
 }

@@ -26,6 +26,6 @@ xcrun swiftc "$@" -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-macabi" -Fsyste
 xcrun swiftc "$@" "$base/Mac/NativeSlideShow.swift" "$base/Mac/SlidePlayer.swift" "$base/Tests/SlideControlChecks.swift" -o "$out/SlideControlChecks"
 "$out/SlideControlChecks"
 xcrun swiftc "$@" "$base/Shared/LiveInk.swift" "$base/Shared/LiveStudioCommand.swift" "$base/Shared/LiveTrackpad.swift" \
-    "$base/Mac/TrackpadWindow.swift" "$base/Mac/NativeSlideShow.swift" "$base/Mac/SlidePlayer.swift" "$base/Mac/SlideWindow.swift" \
-    "$base/Mac/StudioMacSlides.swift" "$base/Tests/SlideGrantChecks.swift" -o "$out/SlideGrantChecks"
+    "$base/Mac/TrackpadWindow.swift" "$base/Mac/NativeSlideShow.swift" "$base/Mac/SlidePlayer.swift" "$base/Mac/SlideWindowBinding.swift" "$base/Mac/SlideWindow.swift" \
+    "$base/Mac/StudioMacSlides.swift" "$base/Tests/SlideWindowTransitionChecks.swift" "$base/Tests/SlideGrantChecks.swift" -o "$out/SlideGrantChecks"
 "$out/SlideGrantChecks"

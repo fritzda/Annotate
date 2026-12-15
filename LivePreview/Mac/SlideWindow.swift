@@ -77,8 +77,7 @@ enum SlideWindowList {
                   self == .localPicker || row[kCGWindowIsOnscreen as String] as? Bool == true,
                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let box = CGRect(dictionaryRepresentation: raw as CFDictionary),
-                  abs(frame.minX - box.minX) <= 1, abs(frame.minY - box.minY) <= 1,
-                  abs(frame.width - box.width) <= 1, abs(frame.height - box.height) <= 1,
+                  SlideWindowBinding.sameFrame(frame, box),
                   let number = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
             return (number, row[kCGWindowName as String] as? String)
         }
@@ -94,8 +93,9 @@ final class SlideWindow: SlideControllingWindow {
     private let running: NSRunningApplication
     private let app: AXUIElement
     private let window: AXUIElement
-    private let number: CGWindowID
-    private let display: CGRect
+    private let binding: SlideWindowBinding
+    private var display: CGRect { binding.display }
+    private var stability = SlideWindowStability()
     private let title: String
     private let web: AXUIElement?
     private let deckID: String?
@@ -104,13 +104,12 @@ final class SlideWindow: SlideControllingWindow {
     private var inactiveSince: ContinuousClock.Instant?
     private var buttons: [SlideDirection: AXUIElement] = [:]
 
-    private init(running: NSRunningApplication, app: AXUIElement, window: AXUIElement, number: CGWindowID,
-                 display: CGRect, title: String, web: AXUIElement?, page: GoogleSlidePage?) {
+    private init(running: NSRunningApplication, app: AXUIElement, window: AXUIElement, binding: SlideWindowBinding,
+                 title: String, web: AXUIElement?, page: GoogleSlidePage?) {
         self.running = running
         self.app = app
         self.window = window
-        self.number = number
-        self.display = display
+        self.binding = binding
         self.title = title
         self.web = web
         deckID = page?.deckID
@@ -166,27 +165,31 @@ final class SlideWindow: SlideControllingWindow {
         let isBrowser = SlidePlayer.browserBundles.contains(running.bundleIdentifier ?? "")
         let web = isBrowser ? (try? focus(in: window, app: app, pid: pid, requireFrontmost: false).get())?.web : nil
         let page = web.flatMap(googlePage)
-        let target = SlideWindow(running: running, app: app, window: window, number: number, display: display,
-                                 title: title, web: web, page: page)
+        let original = rows.first { $0[kCGWindowNumber as String] as? CGWindowID == number }
+        let matchesServerTitle = !title.isEmpty && original?[kCGWindowName as String] as? String == title
+        let binding = SlideWindowBinding(pid: pid, number: number, display: display, nativeTitle: isBrowser ? nil : title,
+                                         matchesServerTitle: matchesServerTitle)
+        let target = SlideWindow(running: running, app: app, window: window, binding: binding, title: title, web: web, page: page)
         if isBrowser {
             guard let web, let page else { return nil }
             let found = navigation(in: web, playerRoute: page.playerRoute)
             guard page.playerRoute || found.provesViewer else { return nil }
             target.buttons = found.elements
-        } else if !target.isNativePlayer() { return nil }
+        } else if !target.isNativePlayer(frame: frame) { return nil }
         return target
     }
 
     private func authorized(selection: SlideLocalSelection?) async throws -> SlideWindow? {
         try Task.checkCancellation()
         try selection?.check()
-        guard exists(in: selection == nil ? .onScreen : .localPicker) else {
+        let initial = binding.read(window)
+        guard selection == nil ? initial.visibleFrame != nil : initial.onApprovedDisplay else {
             throw SlideApprovalFailure(.windowMoved, "The selected window no longer has its approved identifier and geometry.")
         }
         var attempt = SlideActivationAttempt(initial: selection?.initialFrontmost, host: getpid(), player: running.processIdentifier)
         // The Mac user selected this exact native show in our window. It is safe to ask for
         // Automation here; resolving its document and sending steps still require audience focus.
-        let checkedFromHost = selection != nil && web == nil && frontmostPID == getpid() && exists(in: .onScreen)
+        let checkedFromHost = selection != nil && web == nil && frontmostPID == getpid() && initial.visibleFrame != nil
         if checkedFromHost {
             try await NativeSlideShow.authorize(pid: running.processIdentifier)
             try selection?.check()
@@ -201,7 +204,7 @@ final class SlideWindow: SlideControllingWindow {
                 try selection?.check()
                 useHostHandoff = try await waitForFocus(afterConsent: true, selection: selection, attempt: &attempt)
             }
-            guard let frame = LiveAX.axFrame(window), let bundle = running.bundleIdentifier else {
+            guard let frame = binding.read(window).visibleFrame, let bundle = running.bundleIdentifier else {
                 throw SlideApprovalFailure(.windowMoved, "The presentation window disappeared after permission was checked.")
             }
             native = try NativeSlideShow.capture(pid: running.processIdentifier, bundle: bundle, windowTitle: title, frame: frame,
@@ -232,26 +235,27 @@ final class SlideWindow: SlideControllingWindow {
         repeat {
             try Task.checkCancellation()
             try selection?.check()
-            if let reason = focusDenial {
+            let observed = binding.read(window)
+            if let reason = focusDenial(observed) {
                 let current = frontmostPID
                 let elapsed = start.duration(to: .now)
                 let mayAssist = selection != nil && attempt.mayAssist(frontmost: current)
                 if mayAssist, reason == .frontmost, elapsed >= .milliseconds(350),
-                   attempt.takeFrontmostFallback(frontmost: current), exists(in: .localPicker) {
+                   attempt.takeFrontmostFallback(frontmost: current), observed.onApprovedDisplay {
                     // AXFrontmost applies to this existing application PID and cannot start an app.
                     if Self.setTrue(kAXFrontmostAttribute, on: app) {
                         _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
                     }
                 }
-                if mayAssist, elapsed >= .milliseconds(800), nativeAudienceBehindHost { return true }
+                if mayAssist, elapsed >= .milliseconds(800), nativeAudienceBehindHost(observed) { return true }
                 // Activating an app is asynchronous. In another Space its editor can become key
                 // after the initial AXRaise. Select the approved audience window once the app is active.
-                if mayAssist, !correctedWindow, reason == .otherWindow, exists(in: .localPicker) {
+                if mayAssist, !correctedWindow, reason == .otherWindow, observed.onApprovedDisplay {
                     correctedWindow = true
                     _ = Self.setTrue(kAXMainAttribute, on: window)
                     _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
                 }
-            } else if exists(in: .onScreen) {
+            } else {
                 _ = attempt.mayAssist(frontmost: frontmostPID)
                 if waitingForUser { selection?.report(.opening) }
                 return false
@@ -262,13 +266,14 @@ final class SlideWindow: SlideControllingWindow {
             }
             try await Task.sleep(for: .milliseconds(waitingForUser ? 240 : 100))
         } while ContinuousClock.now < deadline
-        if !exists(in: .localPicker) {
+        let observed = binding.read(window)
+        if !observed.onApprovedDisplay {
             throw SlideApprovalFailure(.windowMoved, "The selected window no longer has its approved identifier and geometry.")
         }
-        if !exists(in: .onScreen) {
+        if observed.visibleFrame == nil {
             throw SlideApprovalFailure(.offscreen, "WindowServer lists the selected window outside the current Space.")
         }
-        guard let failure = focusDenial else { return false }
+        guard let failure = focusDenial(observed) else { return false }
         throw SlideApprovalFailure(afterConsent ? .afterConsent : .activateWindow, failure.rawValue)
     }
 
@@ -279,9 +284,9 @@ final class SlideWindow: SlideControllingWindow {
         return AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue) == .success
     }
 
-    private var nativeAudienceBehindHost: Bool {
+    private func nativeAudienceBehindHost(_ observed: SlideWindowObservation) -> Bool {
         guard frontmostPID == getpid(), NSApp?.modalWindow == nil, web == nil, !title.isEmpty,
-              exists(in: .onScreen), isNativePlayer(), let bundle = running.bundleIdentifier,
+              let frame = observed.visibleFrame, isNativePlayer(frame: frame), let bundle = running.bundleIdentifier,
               bundle != "com.microsoft.Powerpoint" || NativeSlideShow.powerPointDeck(in: title) != nil,
               let current = LiveAX.element(app, kAXFocusedWindowAttribute), CFEqual(current, window) else { return false }
         let system = AXUIElementCreateSystemWide()
@@ -294,33 +299,32 @@ final class SlideWindow: SlideControllingWindow {
         return false
     }
 
-    private var hasHostHandoff: Bool {
+    private func hasHostHandoff(_ observed: SlideWindowObservation) -> Bool {
         guard initialHostHandoff else { return false }
-        guard native != nil, nativeAudienceBehindHost else {
+        guard native != nil, nativeAudienceBehindHost(observed) else {
             initialHostHandoff = false
             return false
         }
         return true
     }
 
-    private func exists(in list: SlideWindowList) -> Bool {
-        let currentTitle = Self.text(window, kAXTitleAttribute)
-        // Google updates the window title while presenting. Its identity is the window + web area + deck ID.
-        guard !running.isTerminated, let frame = LiveAX.axFrame(window), display.insetBy(dx: -1, dy: -1).contains(frame),
-              web != nil || title == currentTitle else { return false }
-        return list.number(pid: running.processIdentifier, frame: frame, title: currentTitle, in: list.snapshot()) == number
-    }
+    var focused: Bool { hasFocus(binding.read(window)) }
 
-    var focused: Bool {
-        if focusDenial == nil {
+    private func hasFocus(_ observed: SlideWindowObservation) -> Bool {
+        if focusDenial(observed) == nil {
             initialHostHandoff = false
             return true
         }
-        return hasHostHandoff
+        return hasHostHandoff(observed)
     }
 
     func allowsForeground(_ pid: pid_t) -> Bool {
-        SlidePlayer.allowsForeground(pid, player: running.processIdentifier, host: getpid(), initialHostHandoff: &initialHostHandoff)
+        let allowed = SlidePlayer.allowsForeground(pid, player: running.processIdentifier, host: getpid(), initialHostHandoff: &initialHostHandoff)
+        if !allowed {
+            stability = SlideWindowStability()
+            inactiveSince = nil
+        }
+        return allowed
     }
 
     func availability(resuming: Bool) -> SlideAvailability {
@@ -329,34 +333,38 @@ final class SlideWindow: SlideControllingWindow {
         guard let frontmostPID, allowsForeground(frontmostPID) else {
             // While the user works elsewhere there is no reason to query that app, this deck, or WindowServer.
             initialHostHandoff = false
+            stability = SlideWindowStability()
             inactiveSince = nil
             return .paused(FocusDenial.frontmost.rawValue)
         }
-        let denial = focusDenial
-        if denial == nil { initialHostHandoff = false }
-        if !resuming, denial == nil || hasHostHandoff { return .ready }
-        guard exists(in: .localPicker) else {
-            return .ended(SlideApprovalFailure(.windowMoved, "The original window is gone or no longer belongs to the approved display."))
+        let observed = binding.read(window)
+        let location = stability.check(observed, resuming: resuming)
+        guard case .ready = location, let frame = observed.visibleFrame else {
+            inactiveSince = nil
+            return location
         }
-        if let web, Self.googlePage(web)?.deckID != deckID {
-            return .ended(SlideApprovalFailure(.windowMoved, "The original Google Slides page no longer identifies the approved deck."))
-        }
-        if let reason = denial {
-            switch reason {
-            case .webPage:
+        if let reason = focusDenial(observed) {
+            if !resuming, hasHostHandoff(observed) { return .ready }
+            if reason == .webPage {
                 return .ended(SlideApprovalFailure(.unsupported, "The browser changed the approved slideshow or left its player."))
-            case .geometry, .replaced:
-                return .ended(SlideApprovalFailure(.windowMoved, reason.rawValue))
-            default:
-                return .paused(reason.rawValue)
             }
+            if let web, let page = Self.googlePage(web), page.deckID != deckID {
+                return .ended(SlideApprovalFailure(.windowMoved, "The original Google Slides page no longer identifies the approved deck."))
+            }
+            return .paused(reason.rawValue)
         }
-        guard exists(in: .onScreen) else { return .paused("The audience window is in another Space.") }
+        initialHostHandoff = false
         if resuming, let native {
-            guard isNativePlayer() else { return .ended(SlideApprovalFailure(.nativeInactive, "The audience window left playback.")) }
             do {
                 // The exact window is frontmost. A read-only check rebinds nothing; it proves the old document.
+                guard isNativePlayer(frame: frame) else {
+                    throw SlideApprovalFailure(.nativeInactive, "The audience window left playback.")
+                }
                 try native.verifyDocument(hostHandoff: false)
+                let final = binding.read(window)
+                let location = stability.check(final, resuming: true)
+                guard case .ready = location else { return location }
+                if let denial = focusDenial(final) { return .paused(denial.rawValue) }
                 inactiveSince = nil
             } catch let failure as SlideApprovalFailure {
                 if failure.status == .nativeInactive {
@@ -373,14 +381,14 @@ final class SlideWindow: SlideControllingWindow {
         return .ready
     }
 
-    private var focusDenial: FocusDenial? {
+    private func focusDenial(_ observed: SlideWindowObservation) -> FocusDenial? {
         guard !running.isTerminated, NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier else { return .frontmost }
         guard let current = LiveAX.element(app, kAXFocusedWindowAttribute) else { return .noWindow }
-        guard let frame = LiveAX.axFrame(window), display.insetBy(dx: -1, dy: -1).contains(frame) else { return .geometry }
+        guard observed.visibleFrame != nil else { return .geometry }
         let focus: Focus
         if !CFEqual(current, window) {
             // Some two-display players keep the operator's presenter console focused.
-            guard web == nil, exists(in: .onScreen), let consoleFrame = LiveAX.axFrame(current),
+            guard web == nil, let consoleFrame = LiveAX.axFrame(current),
                   !display.intersects(consoleFrame), let bundle = running.bundleIdentifier,
                   !Self.hasDocument(current), !Self.editorChrome(current),
                   SlidePlayer.presenter(bundle: bundle, title: Self.text(current, kAXTitleAttribute), audienceTitle: title) else { return .otherWindow }
@@ -391,7 +399,8 @@ final class SlideWindow: SlideControllingWindow {
         }
         if let web {
             guard let active = focus.web, CFEqual(web, active) else { return .otherBrowserFocus }
-            guard let page = Self.googlePage(web), page.deckID == deckID else { return .webPage }
+            guard let page = Self.googlePage(web) else { return .otherBrowserFocus }
+            guard page.deckID == deckID else { return .webPage }
             // The player inside /edit can close without replacing the browser window or AXWebArea.
             if page.playerRoute { return nil }
             if buttons.count == 2 && buttons.allSatisfy({ Self.direction(of: $0.value, inside: web, playerRoute: false) == $0.key }) { return nil }
@@ -399,11 +408,17 @@ final class SlideWindow: SlideControllingWindow {
             buttons = current.elements
             return current.provesViewer ? nil : .webPage
         }
-        return title == Self.text(window, kAXTitleAttribute) ? nil : .replaced
+        return nil
+    }
+
+    private func verifiedForStep() -> SlideWindowObservation? {
+        let observed = binding.read(window)
+        guard case .ready = stability.check(observed, resuming: false), hasFocus(observed) else { return nil }
+        return observed
     }
 
     func step(_ direction: SlideDirection) -> SlideAccess {
-        guard focused, exists(in: .onScreen) else { return .focusChanged }
+        guard let observed = verifiedForStep(), let frame = observed.visibleFrame else { return .focusChanged }
         if let web {
             guard let page = Self.googlePage(web) else { return .focusChanged }
             if buttons[direction].map({ Self.direction(of: $0, inside: web, playerRoute: page.playerRoute) == direction }) != true {
@@ -413,12 +428,18 @@ final class SlideWindow: SlideControllingWindow {
                   Self.direction(of: button, inside: web, playerRoute: page.playerRoute) == direction else { return .controlsHidden }
             guard LiveAX.attribute(button, kAXEnabledAttribute) as? Bool != false else { return .boundary }
             // AXPress addresses this element in this page, even if browser focus changes immediately after validation.
-            guard focused else { return .focusChanged }
+            guard verifiedForStep() != nil else { return .focusChanged }
             return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success ? .ready : .controlsHidden
         }
-        guard isNativePlayer() else { return .focusChanged }
-        guard let native, focused else { return .focusChanged }
-        do { try native.step(direction, hostHandoff: hasHostHandoff); return .ready }
+        guard isNativePlayer(frame: frame), let native else { return .focusChanged }
+        let handoff = hasHostHandoff(observed)
+        do {
+            let sent = try native.step(direction, hostHandoff: handoff) {
+                guard let final = verifiedForStep() else { return false }
+                return hasHostHandoff(final) == handoff
+            }
+            return sent ? .ready : .focusChanged
+        }
         catch NativeSlideShow.Failure.authorization { return .automation }
         catch NativeSlideShow.Failure.uncertain { return .uncertain }
         catch let failure as SlideApprovalFailure { return failure.status }
@@ -441,7 +462,6 @@ final class SlideWindow: SlideControllingWindow {
         case noWindow = "The presentation app has no focused accessibility window."
         case otherWindow = "The presentation app focused a different window."
         case geometry = "The audience window’s geometry no longer matches the shared display."
-        case replaced = "The selected window changed after approval."
         case modal = "A modal window or sheet has focus."
         case systemFocus = "The system accessibility focus is still in another application."
         case unsafe = "An editable control, menu or dialog inside the presentation has focus."
@@ -541,8 +561,8 @@ final class SlideWindow: SlideControllingWindow {
         return found
     }
 
-    private func isNativePlayer() -> Bool {
-        guard let bundle = running.bundleIdentifier, let frame = LiveAX.axFrame(window) else { return false }
+    private func isNativePlayer(frame: CGRect) -> Bool {
+        guard let bundle = running.bundleIdentifier else { return false }
         let groups = LiveAX.children(window).filter { Self.text($0, kAXRoleAttribute) == kAXGroupRole }
         let markers = ([window] + groups).flatMap { node in
             [kAXIdentifierAttribute, kAXRoleDescriptionAttribute, kAXDescriptionAttribute].map { Self.text(node, $0) }
