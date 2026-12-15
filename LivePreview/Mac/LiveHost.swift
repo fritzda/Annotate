@@ -622,7 +622,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if automatic, let media = choice.media, activeScreen != nil {
                     failedRoutes.record(media, run: id)
                     if link == nil { setState("paused", "Looking for another route to your paired iPad…") }
-                } else if choice == .local, pairing.peer != nil, link == nil, activeScreen != nil {
+                } else if choice == .local, sharePeer?.permits(pairing.peer) == true, link == nil, activeScreen != nil {
                     setState("paused", "Waiting for local Wi-Fi to reconnect.")
                 } else { finish(reason, failed: true) }
             }
@@ -983,9 +983,15 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if automatic { scopePairing(to: .automatic) }
         let canResume = listener?.beginResumeWindow() == true
         guard current == id else { return }
-        guard canResume || routeCandidate != nil || (automatic && pairing.peer != nil) else { finish("The iPad disconnected. Start sharing again to reconnect."); return }
+        // A local listener may stop before Network.framework reports its new address.
+        let canRediscover = (automatic || activeRoute == .local) && sharePeer?.permits(pairing.peer) == true
+        guard canResume || routeCandidate != nil || canRediscover else {
+            finish("The iPad disconnected. Start sharing again to reconnect.")
+            return
+        }
         capturePhase = "paused"
-        setState("paused", "Waiting for iPad to return")
+        let waitingForWiFi = !automatic && !canResume && routeCandidate == nil && activeRoute == .local
+        setState("paused", waitingForWiFi ? "Waiting for local Wi-Fi. You can choose another connection." : "Waiting for iPad to return")
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         pausedDisplayWatch = Task { [weak self] in
             while !Task.isCancelled {
