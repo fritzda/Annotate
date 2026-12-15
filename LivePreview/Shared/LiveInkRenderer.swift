@@ -23,8 +23,14 @@ enum LiveInkRenderer {
             context.setLineWidth(width)
             context.setLineCap(stroke.nib == .marker ? .square : .round)
             switch stroke.shape ?? .polyline {
-            case .rectangle: context.stroke(bounds)
-            case .filledRectangle: context.fill(bounds)
+            case .rectangle, .filledRectangle:
+                if stroke.corners == .beveled {
+                    drawBeveledRectangle(bounds, filled: stroke.shape == .filledRectangle, in: context)
+                } else if stroke.shape == .rectangle {
+                    context.stroke(bounds)
+                } else {
+                    context.fill(bounds)
+                }
             case .ellipse: context.strokeEllipse(in: bounds)
             case .filledEllipse: context.fillEllipse(in: bounds)
             case .polyline, .line, .arrow:
@@ -32,6 +38,10 @@ enum LiveInkRenderer {
                     let tip = CGRect(x: start.x - width / 2, y: start.y - width / 2, width: width, height: width)
                     if stroke.nib == .marker { context.fill(tip) }
                     else { context.fillEllipse(in: tip) }
+                    continue
+                }
+                if stroke.shape == .arrow, stroke.arrowTip == .filled {
+                    drawFilledArrow(from: start, to: end, width: width, displayWidth: size.width, in: context)
                     continue
                 }
                 context.beginPath()
@@ -44,15 +54,64 @@ enum LiveInkRenderer {
                 if stroke.shape == .arrow {
                     let dx = end.x - start.x, dy = end.y - start.y
                     let length = hypot(dx, dy)
-                    let head = min(length * 0.45, max(width * 3.5, size.width * 0.015))
+                    let head = headLength(length: length, width: width, displayWidth: size.width)
                     let angle = atan2(dy, dx)
-                    for side in [-0.52, 0.52] {
-                        context.move(to: end)
-                        context.addLine(to: CGPoint(x: end.x - head * cos(angle + side), y: end.y - head * sin(angle + side)))
-                    }
+                    addOpenHead(at: end, angle: angle, head: head, in: context)
+                    if stroke.arrowTip == .double { addOpenHead(at: start, angle: angle + .pi, head: head, in: context) }
                 }
                 context.strokePath()
             }
         }
+    }
+
+    private static func drawBeveledRectangle(_ rect: CGRect, filled: Bool, in context: CGContext) {
+        let cut = min(rect.width, rect.height) * 0.2
+        context.beginPath()
+        context.addLines(between: [
+            CGPoint(x: rect.minX + cut, y: rect.minY), CGPoint(x: rect.maxX - cut, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.minY + cut), CGPoint(x: rect.maxX, y: rect.maxY - cut),
+            CGPoint(x: rect.maxX - cut, y: rect.maxY), CGPoint(x: rect.minX + cut, y: rect.maxY),
+            CGPoint(x: rect.minX, y: rect.maxY - cut), CGPoint(x: rect.minX, y: rect.minY + cut)
+        ])
+        context.closePath()
+        context.saveGState()
+        context.setLineJoin(.miter)
+        context.drawPath(using: filled ? .fill : .stroke)
+        context.restoreGState()
+    }
+
+    private static func headLength(length: CGFloat, width: CGFloat, displayWidth: CGFloat) -> CGFloat {
+        min(length * 0.45, max(width * 3.5, displayWidth * 0.015))
+    }
+
+    private static func addOpenHead(at tip: CGPoint, angle: CGFloat, head: CGFloat, in context: CGContext) {
+        for side in [-0.52, 0.52] {
+            context.move(to: tip)
+            context.addLine(to: CGPoint(x: tip.x - head * cos(angle + side), y: tip.y - head * sin(angle + side)))
+        }
+    }
+
+    /// A single silhouette gives the junction the same opacity as the shaft and tip.
+    private static func drawFilledArrow(from start: CGPoint, to end: CGPoint, width: CGFloat,
+                                        displayWidth: CGFloat, in context: CGContext) {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let length = hypot(dx, dy)
+        let head = headLength(length: length, width: width, displayWidth: displayWidth)
+        let neck = length - head * cos(0.52)
+        let radius = width / 2
+        let wing = max(radius, head * sin(0.52))
+        context.saveGState()
+        context.translateBy(x: start.x, y: start.y)
+        context.rotate(by: atan2(dy, dx))
+        context.beginPath()
+        context.addLines(between: [
+            CGPoint(x: 0, y: -radius), CGPoint(x: neck, y: -radius), CGPoint(x: neck, y: -wing),
+            CGPoint(x: length, y: 0), CGPoint(x: neck, y: wing), CGPoint(x: neck, y: radius),
+            CGPoint(x: 0, y: radius)
+        ])
+        context.addArc(center: .zero, radius: radius, startAngle: .pi / 2, endAngle: 3 * .pi / 2, clockwise: false)
+        context.closePath()
+        context.fillPath()
+        context.restoreGState()
     }
 }

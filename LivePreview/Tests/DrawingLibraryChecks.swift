@@ -17,8 +17,11 @@ private enum DrawingLibraryChecks {
         let native = PKStroke(ink: PKInk(.marker, color: .red),
                               path: PKStrokePath(controlPoints: points, creationDate: Date()))
         let arrow = LiveInkStroke(points: [.init(x: 0.1, y: 0.25), .init(x: 0.9, y: 0.5)], width: 0.02,
-                                  color: [0.3, 0.2, 0.1, 0.8], shape: .arrow)
-        let board = LibraryDrawing(drawing: PKDrawing(strokes: [native]), vectors: [arrow], boardSize: size)
+                                  color: [0.3, 0.2, 0.1, 0.8], shape: .arrow, arrowTip: .filled)
+        let box = LiveInkStroke(points: arrow.points, width: 0.04, color: arrow.color, shape: .filledRectangle, corners: .beveled)
+        var double = arrow
+        double.arrowTip = .double
+        let board = LibraryDrawing(drawing: PKDrawing(strokes: [native]), vectors: [arrow, box, double], boardSize: size)
         let key = "Plan / 参考"
         try await library.save(board, named: "  \(key)  ")
         let file = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first!
@@ -26,7 +29,7 @@ private enum DrawingLibraryChecks {
         let names = try await reopened.names()
         precondition(names == [key])
         let restored = try await reopened.load(named: key)
-        precondition(restored.boardSize == size && restored.vectors == [arrow])
+        precondition(restored.boardSize == size && restored.vectors == board.vectors)
         let same = try restored.drawing(fittedTo: size)
         precondition(same.strokes.count == 1 && same.strokes[0].ink.inkType == .marker)
         precondition(abs(same.strokes[0].path[0].force - 0.4) < 0.01)
@@ -41,7 +44,7 @@ private enum DrawingLibraryChecks {
         let invalid = LibraryDrawing(drawing: PKDrawing(), vectors: [invalidVector], boardSize: size)
         try await rejects(.invalidDrawing) { try await reopened.save(invalid, named: key, replacing: true) }
         let contents = try await library.load(named: key)
-        precondition(contents.vectors == [arrow] && contents.drawing.strokes.count == 1)
+        precondition(contents.vectors == board.vectors && contents.drawing.strokes.count == 1)
         try await reopened.save(empty, named: "Second")
         let menuNames = try await library.names()
         precondition(Set(menuNames) == [key, "Second"])
@@ -65,6 +68,15 @@ private enum DrawingLibraryChecks {
 
         let bytes = try Data(contentsOf: file)
         let fields = try PropertyListSerialization.propertyList(from: bytes, format: nil) as! [String: Any]
+        var legacy = fields
+        legacy["vectors"] = (fields["vectors"] as! [[String: Any]]).map { stroke in
+            stroke.filter { $0.key != "corners" && $0.key != "arrowTip" }
+        }
+        let legacyFile = directory.appendingPathComponent("Legacy.inkboard")
+        try PropertyListSerialization.data(fromPropertyList: legacy, format: .binary, options: 0).write(to: legacyFile)
+        let old = try await library.load(named: "Legacy")
+        precondition(old.drawing == restored.drawing && old.vectors.map(\.shape) == board.vectors.map(\.shape))
+        precondition(old.vectors.allSatisfy { $0.corners == nil && $0.arrowTip == nil })
         for (field, value, reason): (String, Any, DrawingLibrary.Failure) in [
             ("version", 999, .unknownVersion), ("pencil", Data([0xff, 0xfe, 0xfd]), .invalidDrawing)
         ] {
@@ -80,7 +92,7 @@ private enum DrawingLibraryChecks {
         try await reopened.save(empty, named: key, replacing: true)
         let replacement = try await library.load(named: key)
         precondition(replacement.drawing.strokes.isEmpty && replacement.vectors.isEmpty)
-        print("PASS library list, rename and delete, multiword and Unicode names, collision protection, editable ink and unchanged archive bytes")
+        print("PASS native ink with styled vectors, legacy archives, library rename and delete, collision protection and unchanged archive bytes")
     }
 
     static func rejects(_ expected: DrawingLibrary.Failure, _ operation: () async throws -> Void) async throws {

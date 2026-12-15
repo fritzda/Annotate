@@ -234,17 +234,19 @@ final class LiveStudioPad: ObservableObject {
         guard let button = toolButtons[item] else { return }
         if tool != item { select(item) }
         controller.dismissNativePicker()
-        let content = StudioToolInspector(studio: self, tool: item)
-        let height: CGFloat = switch item {
-        case .cursor: 490
-        case .eraser: 200
-        case .filledRectangle, .filledEllipse: 316
-        default: 420
+        let content = StudioToolInspector(studio: self, tool: item) { [weak self, weak button] in
+            self?.dismissPanel {
+                guard let self, let button else { return }
+                let settings = StudioSettingsPanel(studio: self, tab: .general, detailsFor: item)
+                self.showPanel(settings, from: button, size: CGSize(width: 668, height: 530))
+            }
         }
-        showPanel(content, from: button, size: CGSize(width: 360, height: height))
+        let direction = toolbarEdge.quickToolArrow(from: button.convert(button.bounds, to: controller.view),
+                                                   in: controller.view.safeAreaLayoutGuide.layoutFrame, panel: content.preferredSize)
+        showPanel(content, from: button, size: content.preferredSize, arrow: direction)
     }
 
-    private func showPanel<V: View>(_ content: V, from source: UIView, size: CGSize) {
+    private func showPanel<V: View>(_ content: V, from source: UIView, size: CGSize, arrow: UIPopoverArrowDirection = .any) {
         guard source.window != nil, controller.presentedViewController == nil else { return }
         let host = StudioPanelHost(rootView: content)
         host.modalPresentationStyle = .popover
@@ -254,6 +256,7 @@ final class LiveStudioPad: ObservableObject {
         if let popover = host.popoverPresentationController {
             popover.sourceView = source
             popover.sourceRect = source.bounds
+            popover.permittedArrowDirections = arrow
             popover.delegate = host
         }
         panel = host
@@ -306,8 +309,8 @@ final class LiveStudioPad: ObservableObject {
         let p = CanvasInk.point(location, in: size)
         if phase == .began { anchor = p; lastDraftSent = -.infinity }
         guard let anchor else { return }
-        let stroke = LiveInkStroke(points: [anchor, p], width: CanvasInk.width(currentStyle.width, in: size),
-                                   color: CanvasInk.color(color, opacity: currentStyle.opacity), shape: shape)
+        let style = feature(StudioMarkupStyles.self)?.values(tool) ?? .initial(tool)
+        let stroke = style.stroke(from: anchor, to: p, shape: shape, ink: color, in: size)
         if phase == .ended {
             cancelDraft()
             if tool != .temporaryArrow, anchor != p, vectors.count + canvas.drawing.strokes.count < LiveInk.maximumStrokes {
@@ -434,7 +437,7 @@ final class LiveStudioPad: ObservableObject {
             button.setImage(UIImage(systemName: item.symbol) ?? UIImage(systemName: "pencil.tip"), for: .normal)
             button.accessibilityLabel = item.title
             button.accessibilityIdentifier = "studio." + item.rawValue
-            button.accessibilityHint = "Touch and hold or tap twice for tool settings."
+            button.accessibilityHint = "Touch and hold or tap twice for quick tool controls."
             button.layer.cornerRadius = 10
             button.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
             toolButtons[item] = button

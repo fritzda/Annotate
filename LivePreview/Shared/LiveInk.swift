@@ -24,9 +24,13 @@ struct LiveHistoryStatus: Codable, Equatable {
 
 enum LiveInkShape: String, Codable, Sendable, CaseIterable {
     case polyline, rectangle, filledRectangle, ellipse, filledEllipse, line, arrow
+
+    var isRectangle: Bool { self == .rectangle || self == .filledRectangle }
 }
 
 enum LiveInkNib: String, Codable, Sendable { case marker }
+enum LiveRectangleCorners: String, Codable, Sendable, CaseIterable { case square, beveled }
+enum LiveArrowTip: String, Codable, Sendable, CaseIterable { case open, filled, double }
 
 struct LiveInkStroke: Codable, Equatable, Sendable {
     let points: [LiveInkPoint]
@@ -39,6 +43,9 @@ struct LiveInkStroke: Codable, Equatable, Sendable {
     var macID: UUID? = nil
     /// Older documents omit the nib and retain their original round strokes.
     var nib: LiveInkNib? = nil
+    /// Missing styles preserve the original rectangle and open arrowhead.
+    var corners: LiveRectangleCorners? = nil
+    var arrowTip: LiveArrowTip? = nil
 }
 
 struct LiveInk: Codable, Equatable, Sendable {
@@ -65,6 +72,8 @@ struct LiveInk: Codable, Equatable, Sendable {
                   stroke.points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return false }
             if let shape = stroke.shape, shape != .polyline && stroke.points.count != 2 { return false }
             if stroke.nib != nil, let shape = stroke.shape, shape != .polyline { return false }
+            if stroke.corners != nil, stroke.shape?.isRectangle != true { return false }
+            if stroke.arrowTip != nil, stroke.shape != .arrow { return false }
         }
         return true
     }

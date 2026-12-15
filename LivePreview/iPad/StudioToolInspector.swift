@@ -1,142 +1,102 @@
 import SwiftUI
 import UIKit
 
+/// Anchored to the selected tool. Every width has a 44-point target and its own visual sample.
 struct StudioToolInspector: View {
     @ObservedObject var studio: LiveStudioPad
     let tool: LiveStudioTool
+    let showDetails: () -> Void
+
+    private var shape: LiveInkShape? { studio.shapes[tool] }
+    private var hasShapeChoice: Bool { shape?.isRectangle == true || shape == .arrow }
+
+    var preferredSize: CGSize {
+        CGSize(width: tool.hasStrokeWidth ? 236 : 210, height: tool.hasStrokeWidth && hasShapeChoice ? 104 : 60)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            StudioPanelHeader(title: tool.title, symbol: tool.symbol)
-                .padding(.horizontal, 18).padding(.top, 6)
-            ScrollView {
-                if tool == .cursor {
-                    StudioGestureSettings(studio: studio, twoColumns: false)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                } else if let styles = studio.feature(StudioMarkupStyles.self) {
-                    controls(styles).padding(.horizontal, 20).padding(.vertical, 10)
+            if let styles = studio.feature(StudioMarkupStyles.self) {
+                if tool.hasStrokeWidth {
+                    HStack(spacing: 0) {
+                        ForEach(StudioMarkupStyles.widths(for: tool), id: \.self) { width in
+                            preset(width, styles: styles)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("\(tool.title) stroke width")
+                }
+                if hasShapeChoice {
+                    if tool.hasStrokeWidth { Divider() }
+                    StudioShapeStylePicker(styles: styles, tool: tool, shape: shape)
+                        .frame(minHeight: 44)
+                } else if !tool.hasStrokeWidth {
+                    Button(action: showDetails) { Label("Detailed Tool Controls", systemImage: "slider.horizontal.3") }
+                        .frame(minHeight: 44)
                 }
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .padding(.horizontal, 8)
         .accessibilityIdentifier("studio.toolInspector")
     }
 
-    private var filled: Bool { tool == .filledRectangle || tool == .filledEllipse }
-
-    @ViewBuilder private func controls(_ styles: StudioMarkupStyles) -> some View {
-        let values = styles.values(tool)
-        VStack(alignment: .leading, spacing: 10) {
-            if tool == .eraser {
-                LabeledContent("Eraser", value: "Whole stroke").font(.subheadline)
-                Divider()
-            } else {
-                StudioStrokePreview(tool: tool, ink: studio.color, width: values.width, opacity: values.opacity)
-                    .frame(height: 67)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary) }
-                    .accessibilityHidden(true)
-                if !filled {
-                    StudioSettingSlider(title: "Stroke width", value: binding(styles, \.width),
-                                        range: StudioMarkupStyles.widthRange(for: tool),
-                                        format: StudioSettingSlider.points, identifier: "studio.strokeWidth")
-                    HStack(spacing: 5) {
-                        ForEach(StudioMarkupStyles.widths(for: tool), id: \.self) { width in
-                            widthPreset(width, selected: abs(values.width - width) < 0.05) {
-                                styles.change(tool, \.width, to: width)
-                            }
-                        }
-                    }
-                }
-                StudioSettingSlider(title: "Opacity", value: binding(styles, \.opacity), range: 0.01...1,
-                                    format: StudioSettingSlider.percent, ink: studio.color, identifier: "studio.inkOpacity")
-                Divider()
-            }
-            StudioSettingSlider(title: "Hover diameter", value: binding(styles, \.cursor), range: 4...96,
-                                format: StudioSettingSlider.points, identifier: "studio.toolHoverDiameter")
-        }
-    }
-
-    private func binding(_ styles: StudioMarkupStyles, _ key: WritableKeyPath<StudioMarkupStyles.Values, Double>) -> Binding<Double> {
-        Binding(get: { styles.values(tool)[keyPath: key] }, set: { styles.change(tool, key, to: $0) })
-    }
-
-    private func widthPreset(_ width: Double, selected: Bool, choose: @escaping () -> Void) -> some View {
-        Button(action: choose) {
-            RoundedRectangle(cornerRadius: tool == .marker ? 0 : 20)
-                .fill(.primary)
-                .frame(width: 23, height: max(1, width * 0.45))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(selected ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 9))
+    private func preset(_ width: Double, styles: StudioMarkupStyles) -> some View {
+        let selected = abs(styles.values(tool).width - width) < 0.05
+        return Button { styles.change(tool, \.width, to: width) } label: {
+            Circle()
+                .strokeBorder(.primary, lineWidth: min(10, sqrt(width) * 1.5))
+                .frame(width: 24, height: 24)
+                .frame(width: 40, height: 40)
+                .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 10))
                 .overlay {
-                    if selected { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 2) }
+                    if selected { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2) }
                 }
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(StudioSettingSlider.points(width)) stroke width")
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("studio.widthPreset.\(Int(width))")
     }
 }
 
-private struct StudioStrokePreview: UIViewRepresentable {
+struct StudioShapeStylePicker: View {
+    let styles: StudioMarkupStyles
     let tool: LiveStudioTool
-    let ink: UIColor
-    let width: Double
-    let opacity: Double
+    let shape: LiveInkShape?
 
-    func makeUIView(context: Context) -> StudioStrokeSample { StudioStrokeSample() }
-    func updateUIView(_ sample: StudioStrokeSample, context: Context) {
-        sample.tool = tool
-        sample.ink = ink.withAlphaComponent(opacity)
-        sample.width = width
-        sample.setNeedsDisplay()
+    var body: some View {
+        if shape?.isRectangle == true {
+            Picker("Rectangle corners", selection: Binding(get: { styles.values(tool).corners ?? .square },
+                                                          set: { styles.change(tool, \.corners, to: $0) })) {
+                Text("Square").tag(LiveRectangleCorners.square)
+                Text("Beveled").tag(LiveRectangleCorners.beveled)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("studio.rectangleCorners")
+        } else if shape == .arrow {
+            Picker("Arrow tip", selection: Binding(get: { styles.values(tool).arrowTip ?? .open },
+                                                   set: { styles.change(tool, \.arrowTip, to: $0) })) {
+                Text("Open").tag(LiveArrowTip.open)
+                Text("Filled").tag(LiveArrowTip.filled)
+                Text("Double").tag(LiveArrowTip.double)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("studio.arrowTip")
+        }
     }
 }
 
-@MainActor
-final class StudioStrokeSample: UIView {
-    var tool = LiveStudioTool.pen
-    var ink = UIColor.black
-    var width: CGFloat = 4
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = true
-        contentMode = .redraw
-        registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) {
-            (sample: StudioStrokeSample, _) in sample.setNeedsDisplay()
-        }
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        let cell: CGFloat = 8
-        context.setFillColor(UIColor.secondarySystemGroupedBackground.cgColor)
-        context.fill(rect)
-        context.setFillColor(UIColor.systemGray4.withAlphaComponent(0.35).cgColor)
-        for y in stride(from: 0, to: bounds.height, by: cell) {
-            let start = Int(y / cell).isMultiple(of: 2) ? 0 : cell
-            for x in stride(from: start, to: bounds.width, by: cell * 2) {
-                context.fill(CGRect(x: x, y: y, width: cell, height: cell))
-            }
-        }
-        context.setFillColor(ink.cgColor)
-        context.setStrokeColor(ink.cgColor)
-        let sample = CGRect(x: bounds.midX - 34, y: bounds.midY - 17, width: 68, height: 34)
-        switch tool {
-        case .filledRectangle: context.fill(sample)
-        case .filledEllipse: context.fillEllipse(in: sample)
-        default:
-            context.setLineCap(tool == .marker ? .square : .round)
-            context.setLineWidth(width)
-            let inset = min(bounds.width / 3, 18 + width / 2)
-            context.move(to: CGPoint(x: bounds.minX + inset, y: bounds.midY))
-            context.addLine(to: CGPoint(x: bounds.maxX - inset, y: bounds.midY))
-            context.strokePath()
+extension LiveToolbarEdge {
+    /// The arrow points from the popover back to the tool. Keep room for its arrow and layout margins.
+    func quickToolArrow(from button: CGRect, in safeArea: CGRect, panel: CGSize) -> UIPopoverArrowDirection {
+        let margin: CGFloat = 24
+        switch self {
+        case .left: return safeArea.maxX - button.maxX >= panel.width + margin ? .left : .any
+        case .right: return button.minX - safeArea.minX >= panel.width + margin ? .right : .any
+        case .top: return safeArea.maxY - button.maxY >= panel.height + margin ? .up : .any
+        case .bottom: return button.minY - safeArea.minY >= panel.height + margin ? .down : .any
         }
     }
 }

@@ -7,9 +7,19 @@ final class StudioMarkupStyles: LiveStudioFeature {
         var width: Double
         var opacity: Double
         var cursor: Double
+        var corners: LiveRectangleCorners?
+        var arrowTip: LiveArrowTip?
 
         static func initial(_ tool: LiveStudioTool) -> Self {
             Values(width: tool == .marker ? 18 : 4, opacity: tool == .marker ? 0.48 : 1, cursor: 20)
+        }
+
+        @MainActor func stroke(from start: LiveInkPoint, to end: LiveInkPoint, shape: LiveInkShape?,
+                               nib: LiveInkNib? = nil, ink: UIColor, in size: CGSize) -> LiveInkStroke {
+            LiveInkStroke(points: [start, end], width: CanvasInk.width(width, in: size),
+                          color: CanvasInk.color(ink, opacity: opacity), shape: shape, nib: nib,
+                          corners: shape?.isRectangle == true && corners == .beveled ? .beveled : nil,
+                          arrowTip: shape == .arrow && arrowTip != .open ? arrowTip : nil)
         }
     }
 
@@ -58,8 +68,11 @@ final class StudioMarkupStyles: LiveStudioFeature {
 
     private func bounded(_ value: Values, for tool: LiveStudioTool) -> Values {
         let range = Self.widthRange(for: tool)
-        return Values(width: min(range.upperBound, max(range.lowerBound, value.width)),
-                      opacity: min(1, max(0.01, value.opacity)), cursor: min(96, max(4, value.cursor)))
+        var next = value
+        next.width = min(range.upperBound, max(range.lowerBound, value.width))
+        next.opacity = min(1, max(0.01, value.opacity))
+        next.cursor = min(96, max(4, value.cursor))
+        return next
     }
 
     func values(_ tool: LiveStudioTool) -> Values {
@@ -73,7 +86,7 @@ final class StudioMarkupStyles: LiveStudioFeature {
         preference.value = styles
     }
 
-    func change(_ tool: LiveStudioTool, _ key: WritableKeyPath<Values, Double>, to value: Double) {
+    func change<Value>(_ tool: LiveStudioTool, _ key: WritableKeyPath<Values, Value>, to value: Value) {
         var state = values(tool)
         state[keyPath: key] = value
         store(state, for: tool)

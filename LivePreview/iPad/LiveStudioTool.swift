@@ -37,6 +37,13 @@ enum LiveStudioTool: String, CaseIterable, Codable {
     }
 
     var isPencilKit: Bool { self == .pen || self == .marker || self == .eraser }
+
+    var hasStrokeWidth: Bool {
+        switch self {
+        case .filledRectangle, .filledEllipse, .eraser, .cursor: false
+        default: true
+        }
+    }
 }
 
 @MainActor

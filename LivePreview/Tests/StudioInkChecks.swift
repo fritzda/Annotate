@@ -40,6 +40,46 @@ private enum StudioInkChecks {
         precondition(!LiveInk(strokes: [invalid]).isValid)
         let old = Data(#"{"strokes":[{"points":[{"x":0.25,"y":0.5}],"color":[1,0,0,1],"width":0.01}]}"#.utf8)
         precondition(LiveInk.read(old)?.strokes.first?.shape == nil && LiveInk.read(old)?.strokes.count == 1)
+        func styled(_ shape: String, _ fields: String = "") -> LiveInk? {
+            let points = shape == "arrow" ? #"[{"x":0.1,"y":0.5},{"x":0.9,"y":0.5}]"#
+                                          : #"[{"x":0.2,"y":0.2},{"x":0.8,"y":0.8}]"#
+            return LiveInk.read(Data("""
+                {"strokes":[{"shape":"\(shape)","points":\(points),"width":0.065,"color":[1,0,0,0.5]\(fields)}]}
+                """.utf8))
+        }
+        func alpha(_ pixels: [UInt8], _ x: Int, _ y: Int) -> UInt8 { pixels[4 * (100 * y + x) + 3] }
+        for shape in ["rectangle", "filledRectangle"] {
+            let legacy = bitmap(styled(shape)!.strokes[0])
+            let square = bitmap(styled(shape, #", "corners":"square""#)!.strokes[0])
+            let chamfer = styled(shape, #", "corners":"beveled""#)!
+            let cut = bitmap(chamfer.strokes[0])
+            precondition(square == legacy && alpha(square, 21, 21) >= 120)
+            precondition(alpha(cut, 21, 21) < 5 && alpha(cut, 26, 27) >= 120,
+                         "A beveled rectangle cuts a straight diagonal across each corner")
+            let encoded = try JSONEncoder().encode(chamfer)
+            precondition(LiveInk.read(encoded) == chamfer)
+        }
+        let originalArrow = bitmap(styled("arrow")!.strokes[0])
+        precondition(originalArrow == bitmap(styled("arrow", #", "arrowTip":"open""#)!.strokes[0]))
+        let solid = styled("arrow", #", "arrowTip":"filled""#)!
+        let solidPixels = bitmap(solid.strokes[0])
+        let filledOnly = stride(from: 3, to: solidPixels.count, by: 4).filter {
+            solidPixels[$0] > 120 && originalArrow[$0] < 5
+        }
+        precondition(!filledOnly.isEmpty && alpha(solidPixels, 79, 50) >= 120)
+        precondition(stride(from: 3, to: solidPixels.count, by: 4).allSatisfy { solidPixels[$0] <= 129 },
+                     "A translucent arrowhead and its shaft must have uniform opacity")
+        let doubleArrow = styled("arrow", #", "arrowTip":"double""#)!
+        let doublePixels = bitmap(doubleArrow.strokes[0])
+        for y in 0..<100 {
+            for x in 50..<100 { precondition(alpha(doublePixels, x, y) == alpha(originalArrow, x, y)) }
+        }
+        precondition(alpha(doublePixels, 29, 61) > 120 && alpha(originalArrow, 29, 61) < 5,
+                     "Double needs a second open arrowhead at the start of the shaft")
+        let doubleBytes = try JSONEncoder().encode(doubleArrow)
+        precondition(LiveInk.read(doubleBytes) == doubleArrow)
+        precondition(styled("ellipse", #", "corners":"beveled""#) == nil)
+        precondition(styled("line", #", "arrowTip":"filled""#) == nil)
         // A pixel in the cap corner distinguishes a flat marker from a round pen, including a single tap.
         for points in [#"[{"x":0.3,"y":0.5}]"#, #"[{"x":0.3,"y":0.5},{"x":0.7,"y":0.5}]"#] {
             func cap(_ nib: String) -> [UInt8] {
@@ -51,6 +91,6 @@ private enum StudioInkChecks {
             precondition(marker[corner] > 120 && pen[corner] < 4, "Marker and pen need different cap corners")
             precondition((125...130).contains(marker[4 * (100 * 50 + 30) + 3]))
         }
-        print("PASS legacy ink, vector wire validation, filled and outline pixels, opacity, reverse drags and arrowheads")
+        print("PASS legacy ink, vector wire validation, chamfered and square rectangles, uniform opacity, reverse drags and open, filled and double arrowheads")
     }
 }

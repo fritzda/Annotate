@@ -30,27 +30,7 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
             image = ci.createCGImage(input, from: input.extent)
             guard image != nil else { failure(); return }
         }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = frame.map { CGFloat($0.width) / board.width } ?? 2
-        format.opaque = true
-        let bytes = UIGraphicsImageRenderer(bounds: board, format: format).pngData { output in
-            let c = output.cgContext
-            if let image { UIImage(cgImage: image).draw(in: board) }
-            else {
-                studio.controller.view.traitCollection.performAsCurrent {
-                    UIColor.systemBackground.setFill(); UIRectFill(board)
-                    studio.canvasColor.withAlphaComponent(studio.canvasOpacity).setFill()
-                    c.fill(board)
-                }
-            }
-            studio.surface.guides.layer.render(in: c)
-            if studio.visible {
-                studio.canvas.traitCollection.performAsCurrent {
-                    studio.canvas.drawing.image(from: board, scale: format.scale).draw(in: board)
-                }
-                LiveInkRenderer.draw(studio.vectors, in: c, size: board.size)
-            }
-        }
+        let bytes = renderPNG(in: board, desktop: image, scale: frame.map { CGFloat($0.width) / board.width } ?? 2)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -62,6 +42,31 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
             studio.controller.present(picker, animated: true)
         } catch { cleanup(); failure() }
     }
+
+    func renderPNG(in board: CGRect, desktop: CGImage?, scale: CGFloat) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(bounds: board, format: format).pngData { output in
+            let context = output.cgContext
+            if let desktop { UIImage(cgImage: desktop).draw(in: board) }
+            else {
+                studio.controller.view.traitCollection.performAsCurrent {
+                    UIColor.systemBackground.setFill(); UIRectFill(board)
+                    studio.canvasColor.withAlphaComponent(studio.canvasOpacity).setFill()
+                    context.fill(board)
+                }
+            }
+            studio.surface.guides.layer.render(in: context)
+            if studio.visible {
+                studio.canvas.traitCollection.performAsCurrent {
+                    studio.canvas.drawing.image(from: board, scale: scale).draw(in: board)
+                }
+                LiveInkRenderer.draw(studio.vectors, in: context, size: board.size)
+            }
+        }
+    }
+
     private func failure() {
         let alert = UIAlertController(title: "Couldn’t save this screenshot", message: "Wait for a live frame and try again.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
