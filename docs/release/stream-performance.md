@@ -8,6 +8,8 @@ While Frozen, an automatic connection upgrade waits. If the connection drops, th
 
 An Apple silicon M4 Mac streamed its selected display to a paired A16 iPad over USB at 1440 × 936. The iPad user tapped **LIVE**, held the picture, and tapped **Frozen** to resume. Both devices reported the same session throughout. On resumption the iPad presented more than 700 fresh pictures after the freeze checkpoint.
 
+On December 15, 2026, the signed apps built from `f647a17` repeated the connection checks through the Mac’s normal Share button using their existing pairing. Automatic selected USB at 1440 × 936. Selecting Bluetooth moved that share to the radio at 1024 × 666. The Mac counted 20 Bluetooth picture acknowledgements at the checkpoint, and the iPad’s presented-frame count continued advancing. Selecting Automatic returned the share to USB and the iPad displayed 18 more fresh pictures between two readings. Both endpoints reported the same active transport at each checkpoint. The test left the selected display live over USB. The USB cable remained attached for Xcode diagnostics throughout.
+
 The Mac showed a moving test window while a separate hardware H.264 encoder processed generated 1280 × 720 frames at a target of 30 fps. CPU here is the Annotate host process's cumulative CPU time divided by wall time, with 100% equal to one core.
 
 | Annotate mode | Seconds sampled | Host CPU | Pictures offered |

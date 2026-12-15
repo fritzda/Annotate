@@ -17,6 +17,8 @@ The tests use synthetic records and display data. The protocol vectors cover mat
 
 The routing fixtures exercise a failed candidate, an interrupted switch, Stop during handoff, and preservation of ink on the chosen display. The Mac pairing dialog also checks the remembered identity again when the user confirms Forget. [Automatic route checks](../../LivePreview/Tests/AutomaticRouteChecks.swift) · [Route handoff checks](../../LivePreview/Tests/RouteHandoffChecks.swift)
 
+The signed Mac and A16 iPad retained their pairing after an in-place update. A normal share authenticated on USB, switched to Bluetooth, and returned to USB. At each checkpoint, the Mac cache had no invitation file and the status report had mode 0600.
+
 ## What remains visible
 
 A nearby observer can detect the generic service on enabled discovery media and correlate it while the current instance is active. Bonjour, Bluetooth and the local network may expose operating-system identifiers independently of Annotate. A compromised or unlocked authorized endpoint can access what the user shares. The review did not independently audit the operating system or certify third-party endpoint security.
