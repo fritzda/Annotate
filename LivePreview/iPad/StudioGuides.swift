@@ -18,19 +18,25 @@ final class StudioGuides: LiveStudioFeature {
         host.addSubview(layer)
         layer.pattern = preference.value
     }
+    var pattern: Pattern {
+        get { layer.pattern }
+        set {
+            preference.value = newValue
+            layer.pattern = newValue
+            studio.refresh()
+        }
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .canvas || section == .settings else { return [] }
         let items = Pattern.allCases.map { pattern in
             UIAction(title: pattern.rawValue.capitalized, state: preference.value == pattern ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                preference.value = pattern
-                layer.pattern = pattern
-                studio.refresh()
+                self?.pattern = pattern
             }
         }
         return [UIMenu(title: "Guides", image: UIImage(systemName: "grid"), children: items)]
     }
-    private final class PatternView: UIView {
+    final class PatternView: UIView {
         var pattern = Pattern.none { didSet { setNeedsDisplay() } }
         override func draw(_ rect: CGRect) {
             guard pattern != .none, let c = UIGraphicsGetCurrentContext(), bounds.width > 0 else { return }

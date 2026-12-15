@@ -2,7 +2,7 @@ import UIKit
 
 @MainActor
 final class StudioAppearance: LiveStudioFeature {
-    private enum Choice: String, Codable, CaseIterable {
+    enum Choice: String, Codable, CaseIterable {
         case system, light, dark
         var title: String { self == .system ? "Match System" : rawValue.capitalized }
         var interfaceStyle: UIUserInterfaceStyle {
@@ -15,14 +15,23 @@ final class StudioAppearance: LiveStudioFeature {
         self.studio = studio
         studio.controller.overrideUserInterfaceStyle = preference.value.interfaceStyle
     }
+    var choice: Choice {
+        get { preference.value }
+        set {
+            guard preference.value != newValue else { return }
+            preference.value = newValue
+            let style = newValue.interfaceStyle
+            studio.controller.overrideUserInterfaceStyle = style
+            studio.controller.presentedViewController?.overrideUserInterfaceStyle = style
+            studio.refresh()
+        }
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .settings else { return [] }
         let choices = Choice.allCases.map { choice in
             UIAction(title: choice.title, state: preference.value == choice ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                preference.value = choice
-                studio.controller.overrideUserInterfaceStyle = choice.interfaceStyle
-                studio.refresh()
+                self?.choice = choice
             }
         }
         return [UIMenu(title: "Appearance", image: UIImage(systemName: "circle.lefthalf.filled"), children: choices)]

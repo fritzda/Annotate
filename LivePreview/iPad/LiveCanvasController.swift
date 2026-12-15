@@ -9,7 +9,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private let statusLabel = UILabel()
     private let toolsButton = UIButton(type: .system)
     private let displayButton = UIButton(type: .system)
-    private let optionsButton = UIButton(type: .system)
+    let settingsButton = UIButton(type: .system)
+    private let statusBar = UIStackView()
     private let connectionButton = UIButton(type: .system)
     private lazy var pairing = LivePadPairing(presenter: self, idle: { [weak self] in
         guard let self else { return false }
@@ -59,7 +60,6 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private var pendingBaseline: LiveInk?
     private(set) var displayReady = false
     var studio: LiveStudioPad?
-    var additionalDrawingOptions: (() -> [UIMenuElement])?
     var onAdditionalControl: ((Data) throws -> Void)?
     var onVectorRestore: (([LiveInkStroke]) -> Void)?
     var activeDisplayID: UUID? { selection.active?.id }
@@ -72,7 +72,16 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         link?.sendControl(bytes)
     }
 
-    func refreshDrawingOptions() { updateMenu() }
+    func positionSettings(in toolbar: UIStackView?) {
+        let destination = toolbar ?? statusBar
+        guard settingsButton.superview !== destination else { return }
+        (settingsButton.superview as? UIStackView)?.removeArrangedSubview(settingsButton)
+        settingsButton.removeFromSuperview()
+        if let toolbar { toolbar.addArrangedSubview(settingsButton) }
+        else if let index = statusBar.arrangedSubviews.firstIndex(of: connectionButton) {
+            statusBar.insertArrangedSubview(settingsButton, at: index)
+        }
+    }
 
     func showCursorStatus(_ message: String?) {
         guard displayReady else { return }
@@ -101,27 +110,31 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         displayButton.accessibilityLabel = "Choose Mac display"
         displayButton.accessibilityIdentifier = "liveDisplayPicker"
         displayButton.showsMenuAsPrimaryAction = true
-        optionsButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-        optionsButton.accessibilityLabel = "Drawing options"
-        optionsButton.showsMenuAsPrimaryAction = true
+        settingsButton.setImage(UIImage(systemName: "gearshape"), for: .normal)
+        settingsButton.accessibilityLabel = "Settings"
+        settingsButton.accessibilityIdentifier = "studio.settings"
+        settingsButton.isPointerInteractionEnabled = true
+        settingsButton.addAction(UIAction { [weak self] _ in self?.studio?.showSettings() }, for: .touchUpInside)
         connectionButton.addTarget(self, action: #selector(changeConnection), for: .touchUpInside)
-        let bar = UIStackView(arrangedSubviews: [statusLabel, displayButton, toolsButton, optionsButton, connectionButton])
-        bar.spacing = 8
-        bar.alignment = .center
-        for button in [displayButton, toolsButton, optionsButton, connectionButton] {
+        for item in [statusLabel, displayButton, toolsButton, settingsButton, connectionButton] {
+            statusBar.addArrangedSubview(item)
+        }
+        statusBar.spacing = 8
+        statusBar.alignment = .center
+        for button in [displayButton, toolsButton, settingsButton, connectionButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
-        for item in [bar, surface] {
+        for item in [statusBar, surface] {
             view.addSubview(item)
             item.translatesAutoresizingMaskIntoConstraints = false
         }
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: safe.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
-            bar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
-            surface.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            statusBar.topAnchor.constraint(equalTo: safe.topAnchor),
+            statusBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
+            statusBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
+            surface.topAnchor.constraint(equalTo: statusBar.bottomAnchor),
             surface.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             surface.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             surface.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
@@ -141,7 +154,6 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             guard let self, let report, report.record.strokeCount != count else { return }
             report.record.strokeCount = count
             report.save()
-            updateMenu()
             statusLabel.text = count >= LiveInk.maximumStrokes ? "Stroke limit reached" : liveStatus
         }
         input.onContact = { [weak self] type in
@@ -582,23 +594,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     private func updateControls() {
         toolsButton.isEnabled = displayReady
-        optionsButton.isEnabled = displayReady || studio != nil
         connectionButton.setTitle(authorization == nil ? "Connect" : "Stop", for: .normal)
         connectionButton.tintColor = authorization == nil ? .systemBlue : .systemRed
         updateDisplayMenu()
-        updateMenu()
         studio?.refresh()
-    }
-
-    private func updateMenu() {
-        let canvas = surface.canvas
-        let finger = UIAction(title: "Draw with finger", image: UIImage(systemName: "hand.draw"),
-                              state: canvas.drawingPolicy == .anyInput ? .on : .off) { [weak self] _ in
-            guard let self else { return }
-            surface.canvas.drawingPolicy = surface.canvas.drawingPolicy == .anyInput ? .pencilOnly : .anyInput
-            updateMenu()
-        }
-        optionsButton.menu = UIMenu(children: [finger] + (additionalDrawingOptions?() ?? []))
     }
 }
 

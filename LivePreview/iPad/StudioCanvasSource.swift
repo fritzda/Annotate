@@ -8,16 +8,19 @@ final class StudioCanvasSource: LiveStudioFeature {
         self.studio = studio
         studio.showsDesktop = desktop.value
     }
+    func showDesktop(_ live: Bool) {
+        desktop.value = live
+        studio.showsDesktop = live
+        studio.refresh()
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .canvas else { return [] }
         return [true, false].map { live in
             UIAction(title: live ? "Live Mac display" : "Blank canvas",
                      image: UIImage(systemName: live ? "display" : "rectangle.portrait"),
                      state: studio.showsDesktop == live ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                desktop.value = live
-                studio.showsDesktop = live
-                studio.refresh()
+                self?.showDesktop(live)
             }
         }
     }

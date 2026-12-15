@@ -1,68 +1,93 @@
-import SwiftUI
+import PencilKit
 import UIKit
 
 @MainActor
 final class StudioMarkupStyles: LiveStudioFeature {
-    struct Values: Codable {
+    struct Values: Codable, Equatable {
         var width: Double
         var opacity: Double
         var cursor: Double
+
         static func initial(_ tool: LiveStudioTool) -> Self {
             Values(width: tool == .marker ? 18 : 4, opacity: tool == .marker ? 0.48 : 1, cursor: 20)
         }
     }
-    private let preference = StudioPreference("markupStyles", default: [String: Values]())
+
+    private let preference: StudioPreference<[String: Values]>
+    private var styles: [String: Values]
     private unowned let studio: LiveStudioPad
-    init(studio: LiveStudioPad) {
+
+    convenience init(studio: LiveStudioPad) { self.init(studio: studio, defaults: .standard) }
+
+    init(studio: LiveStudioPad, defaults: UserDefaults) {
         self.studio = studio
+        preference = StudioPreference("markupStyles", default: [:], defaults: defaults)
+        styles = preference.value
         studio.cursorDiameter = { [weak self] tool in CGFloat(self?.values(tool).cursor ?? 20) }
         studio.style = { [weak self] tool in
             let state = self?.values(tool) ?? Values.initial(tool)
-            return (CGFloat(state.width), CGFloat(state.opacity))
+            return (state.width, state.opacity)
         }
         studio.onPickerInkStyle = { [weak self] tool, width, opacity in
             guard let self else { return }
-            var updated = values(tool)
-            let width = min(48, max(1, Double(width)))
-            let opacity = min(1, max(0.01, Double(opacity)))
-            guard abs(updated.width - width) > 0.001 || abs(updated.opacity - opacity) > 0.001 else { return }
-            updated.width = width
-            updated.opacity = opacity
-            var all = preference.value
-            all[tool.rawValue] = updated
-            preference.value = all
+            var state = values(tool)
+            state.width = width
+            state.opacity = opacity
+            store(state, for: tool)
         }
     }
+
+    /// PencilKit clamps each ink to its own supported range before drawing.
+    static func widthRange(for tool: LiveStudioTool) -> ClosedRange<Double> {
+        let range: ClosedRange<CGFloat>
+        switch tool {
+        case .pen: range = PKInkingTool.InkType.pen.validWidthRange
+        case .marker: range = PKInkingTool.InkType.marker.validWidthRange
+        default: return 1...48
+        }
+        return max(1, range.lowerBound)...min(48, range.upperBound)
+    }
+
+    static func widths(for tool: LiveStudioTool) -> [Double] {
+        switch tool {
+        case .pen: [1, 3, 6, 12, 24]
+        case .marker: [8, 12, 18, 30, 48]
+        default: [1, 4, 10, 24, 48]
+        }
+    }
+
+    private func bounded(_ value: Values, for tool: LiveStudioTool) -> Values {
+        let range = Self.widthRange(for: tool)
+        return Values(width: min(range.upperBound, max(range.lowerBound, value.width)),
+                      opacity: min(1, max(0.01, value.opacity)), cursor: min(96, max(4, value.cursor)))
+    }
+
     func values(_ tool: LiveStudioTool) -> Values {
-        var stored = preference.value[tool.rawValue] ?? Values.initial(tool)
-        stored.width = max(1, min(48, stored.width)); stored.opacity = max(0.01, min(1, stored.opacity))
-        stored.cursor = max(4, min(96, stored.cursor))
-        return stored
+        bounded(styles[tool.rawValue] ?? .initial(tool), for: tool)
     }
-    private func change(_ tool: LiveStudioTool, _ key: WritableKeyPath<Values, Double>, _ value: Double) {
-        var styles = preference.value
-        var setting = values(tool); setting[keyPath: key] = value
-        styles[tool.rawValue] = setting
+
+    private func store(_ values: Values, for tool: LiveStudioTool) {
+        let next = bounded(values, for: tool)
+        guard next != self.values(tool) else { return }
+        styles[tool.rawValue] = next
         preference.value = styles
-        if tool == studio.tool { studio.applyTool(); studio.refresh() }
     }
+
+    func change(_ tool: LiveStudioTool, _ key: WritableKeyPath<Values, Double>, to value: Double) {
+        var state = values(tool)
+        state[keyPath: key] = value
+        store(state, for: tool)
+        if tool == studio.tool { studio.applyTool() }
+        studio.refresh()
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .ink || section == .settings else { return [] }
-        let adjustable = LiveStudioTool.allCases.filter { $0 != .cursor && $0 != .eraser }
-        let choices = adjustable.map { tool in
-            UIAction(title: tool.title, image: UIImage(systemName: tool.symbol)) { [weak self] _ in self?.edit(tool) }
+        let choices = LiveStudioTool.allCases.map { tool in
+            UIAction(title: tool.title, image: UIImage(systemName: tool.symbol)) { [weak self] _ in
+                self?.studio.showToolInspector(tool)
+            }
         }
-        return [UIMenu(title: "Tool size and opacity", image: UIImage(systemName: "slider.horizontal.3"), children: choices)]
-    }
-    private func edit(_ tool: LiveStudioTool) {
-        let state = values(tool)
-        studio.present(StudioControlSheet(tool.title + " style") {
-            StudioValueSlider("Line width", value: state.width, in: 1...48, step: 1,
-                              format: { String(Int($0)) + " pt" }) { [weak self] in self?.change(tool, \.width, $0) }
-            StudioValueSlider("Cursor size", value: state.cursor, in: 4...96, step: 1,
-                              format: { String(Int($0)) + " pt" }) { [weak self] in self?.change(tool, \.cursor, $0) }
-            StudioValueSlider("Opacity", value: state.opacity, in: 0.01...1, step: 0.01,
-                              format: { $0.formatted(.percent.precision(.fractionLength(0))) }) { [weak self] in self?.change(tool, \.opacity, $0) }
-        })
+        return [UIMenu(title: "Tool settings", image: UIImage(systemName: "slider.horizontal.3"), children: choices)]
     }
 }
