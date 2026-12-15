@@ -1,0 +1,156 @@
+import AppKit
+import Carbon
+
+/// Local Apple event commands from the Keynote and PowerPoint scripting dictionaries.
+/// Both the native destination and the document reference are fixed before the iPad receives its grant.
+@MainActor
+final class NativeSlideShow {
+    enum Failure: Error { case authorization, unavailable, uncertain }
+    enum Player: String { case keynote, powerPoint }
+    private let player: Player
+    private let pid: pid_t
+    private let document: NSAppleEventDescriptor
+    private let identity: String
+    let name: String
+
+    private init(_ player: Player, pid: pid_t, document: NSAppleEventDescriptor, identity: String, name: String) {
+        self.player = player
+        self.pid = pid
+        self.document = document
+        self.identity = identity
+        self.name = name
+    }
+
+    static func authorize(pid: pid_t) async throws {
+        // The system consent dialog is only reachable from the Mac user's menu action.
+        let status = await Task.detached {
+            let address = NSAppleEventDescriptor(processIdentifier: pid)
+            guard let descriptor = address.aeDesc else { return OSStatus(errAEEventNotPermitted) }
+            return AEDeterminePermissionToAutomateTarget(descriptor, typeWildCard, typeWildCard, true)
+        }.value
+        guard status == noErr else { throw Failure.authorization }
+    }
+
+    static func capture(pid: pid_t, bundle: String, windowTitle: String, frame: CGRect) throws -> NativeSlideShow {
+        let run = Sender(pid: pid)
+        if bundle == "com.microsoft.Powerpoint" {
+            let showing = object("pSSw", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
+            guard try run.get("Actv", of: showing).booleanValue else { throw Failure.unavailable }
+            let deck = property("pptP", of: showing)
+            let name = try run.string("pnam", of: deck)
+            let path = try run.string("fNam", of: deck)
+            let literal = "PowerPoint Slide Show - ["
+            let titleMatches = windowTitle.hasPrefix(literal) && windowTitle.hasSuffix("]") &&
+                Self.sameName(String(windowTitle.dropFirst(literal.count).dropLast()), name)
+            if !titleMatches {
+                let actual = try CGRect(x: run.get("plft", of: showing).doubleValue, y: run.get("ptop", of: showing).doubleValue,
+                    width: run.get("pwid", of: showing).doubleValue, height: run.get("hght", of: showing).doubleValue)
+                guard abs(frame.minX - actual.minX) <= 3, abs(frame.minY - actual.minY) <= 3,
+                      abs(frame.width - actual.width) <= 3, abs(frame.height - actual.height) <= 3 else { throw Failure.unavailable }
+            }
+            let byName = object("pptP", form: formName, key: NSAppleEventDescriptor(string: name))
+            return NativeSlideShow(.powerPoint, pid: pid, document: byName, identity: path, name: name)
+        }
+        guard bundle == "com.apple.Keynote" || bundle == "com.apple.iWork.Keynote",
+              try run.get("Plng").booleanValue else { throw Failure.unavailable }
+        let front = object("docu", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
+        let id = try run.string("ID  ", of: front)
+        return NativeSlideShow(.keynote, pid: pid, document: object("docu", form: formUniqueID,
+            key: NSAppleEventDescriptor(string: id)), identity: id, name: try run.string("pnam", of: front))
+    }
+
+    nonisolated static func sameName(_ lhs: String, _ rhs: String) -> Bool {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        let name: (String) -> String = { value in
+            let suffix = (value as NSString).pathExtension.lowercased()
+            return ["key", "pptx", "pptm", "ppt", "ppsx"].contains(suffix) ? (value as NSString).deletingPathExtension : value
+        }
+        return name(lhs) == name(rhs)
+    }
+
+    func step(_ direction: SlideDirection) throws {
+        let run = Sender(pid: pid)
+        switch player {
+        case .keynote:
+            let front = Self.object("docu", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
+            guard try run.get("Plng").booleanValue, try run.string("ID  ", of: front) == identity else { throw Failure.unavailable }
+        case .powerPoint:
+            let show = Self.property("pSSw", of: document)
+            guard try run.string("fNam", of: document) == identity,
+                  try run.get("Actv", of: show).booleanValue else { throw Failure.unavailable }
+        }
+        _ = try run.send(Self.navigation(player, direction, pid: pid, document: document))
+    }
+
+    static func navigation(_ player: Player, _ direction: SlideDirection, pid: pid_t,
+                           document: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+        let next = direction == .next
+        switch player {
+        case .keynote:
+            // Keynote's document class implements show next / show previous with the document as the tell subject.
+            let command = event("Kntc", next ? "steF" : "steB", pid: pid)
+            command.setAttribute(document, forKeyword: AEKeyword(keySubjectAttr))
+            return command
+        case .powerPoint:
+            // Both commands require an actual slide show view. A document editor cannot receive them.
+            let command = event("sPPT", next ? "SnxS" : "SpvS", pid: pid)
+            let show = property("pSSw", of: document)
+            command.setParam(property("PSSv", of: show), forKeyword: AEKeyword(keyDirectObject))
+            return command
+        }
+    }
+
+    static func code(_ value: String) -> FourCharCode { value.utf8.reduce(0) { ($0 << 8) | UInt32($1) } }
+
+    private static func event(_ suite: String, _ command: String, pid: pid_t) -> NSAppleEventDescriptor {
+        NSAppleEventDescriptor(eventClass: code(suite), eventID: code(command),
+            targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid), returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID))
+    }
+
+    static func object(_ type: String, form: Int, key: NSAppleEventDescriptor,
+                       of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
+        let record = NSAppleEventDescriptor.record()
+        record.setDescriptor(NSAppleEventDescriptor(typeCode: code(type)), forKeyword: AEKeyword(keyAEDesiredClass))
+        record.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(form)), forKeyword: AEKeyword(keyAEKeyForm))
+        record.setDescriptor(key, forKeyword: AEKeyword(keyAEKeyData))
+        record.setDescriptor(parent, forKeyword: AEKeyword(keyAEContainer))
+        return record.coerce(toDescriptorType: typeObjectSpecifier)!
+    }
+
+    private static func property(_ name: String, of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
+        object("prop", form: formPropertyID, key: NSAppleEventDescriptor(typeCode: code(name)), of: parent)
+    }
+
+    @MainActor private struct Sender {
+        let pid: pid_t
+        func string(_ name: String, of object: NSAppleEventDescriptor) throws -> String {
+            guard let value = try get(name, of: object).stringValue, !value.isEmpty else { throw Failure.unavailable }
+            return value
+        }
+
+        func get(_ name: String, of object: NSAppleEventDescriptor = .null()) throws -> NSAppleEventDescriptor {
+            let request = event("core", "getd", pid: pid)
+            request.setParam(property(name, of: object), forKeyword: AEKeyword(keyDirectObject))
+            guard let value = try send(request).paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { throw Failure.unavailable }
+            return value
+        }
+
+        func send(_ command: NSAppleEventDescriptor) throws -> NSAppleEventDescriptor {
+            // Never start an app, display a permission dialog or retry a timed-out slide operation.
+            let flags = NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent))
+            do {
+                let reply = try command.sendEvent(options: [.waitForReply, .neverInteract, flags], timeout: 0.75)
+                let status = reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value ?? 0
+                guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+                return reply
+            } catch {
+                switch (error as NSError).code {
+                case Int(errAEEventNotPermitted), Int(errAEEventWouldRequireUserConsent): throw Failure.authorization
+                case Int(errAETimeout): throw Failure.uncertain
+                default: throw Failure.unavailable
+                }
+            }
+        }
+    }
+}

@@ -22,8 +22,8 @@ final class TrackpadWindow {
         self.window = window
         self.number = number
         name = running.localizedName ?? "Mac app"
-        title = Self.attribute(window, kAXTitleAttribute) as? String
-        document = Self.attribute(window, kAXDocumentAttribute) as? String
+        title = LiveAX.attribute(window, kAXTitleAttribute) as? String
+        document = LiveAX.attribute(window, kAXDocumentAttribute) as? String
     }
 
     static func capture(in display: CGRect) -> TrackpadWindow? {
@@ -31,9 +31,9 @@ final class TrackpadWindow {
               applications.contains(bundle) else { return nil }
         let app = AXUIElementCreateApplication(running.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.10)
-        guard let window = element(app, kAXFocusedWindowAttribute),
-              attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              let frame = axFrame(window), frame.intersects(display),
+        guard let window = LiveAX.element(app, kAXFocusedWindowAttribute),
+              LiveAX.attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+              let frame = LiveAX.axFrame(window), frame.intersects(display),
               let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
         let matches = rows.compactMap { row -> CGWindowID? in
             guard row[kCGWindowOwnerPID as String] as? Int32 == running.processIdentifier,
@@ -51,12 +51,12 @@ final class TrackpadWindow {
 
     var focused: Bool {
         guard !running.isTerminated, NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier,
-              let focusedWindow = Self.element(app, kAXFocusedWindowAttribute), CFEqual(window, focusedWindow),
-              Self.attribute(window, kAXTitleAttribute) as? String == title,
-              Self.attribute(window, kAXDocumentAttribute) as? String == document,
-              !Self.children(window).contains(where: { Self.attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }) else { return false }
-        if let field = Self.element(app, kAXFocusedUIElementAttribute),
-           Self.attribute(field, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole { return false }
+              let focusedWindow = LiveAX.element(app, kAXFocusedWindowAttribute), CFEqual(window, focusedWindow),
+              LiveAX.attribute(window, kAXTitleAttribute) as? String == title,
+              LiveAX.attribute(window, kAXDocumentAttribute) as? String == document,
+              !LiveAX.children(window).contains(where: { LiveAX.attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }) else { return false }
+        if let field = LiveAX.element(app, kAXFocusedUIElementAttribute),
+           LiveAX.attribute(field, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole { return false }
         return true
     }
 
@@ -67,8 +67,8 @@ final class TrackpadWindow {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.10)
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, Self.attribute(hit, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
-              let top = Self.element(hit, kAXTopLevelUIElementAttribute) ?? Self.element(hit, kAXWindowAttribute)
+              let hit, LiveAX.attribute(hit, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
+              let top = LiveAX.element(hit, kAXTopLevelUIElementAttribute) ?? LiveAX.element(hit, kAXWindowAttribute)
                         ?? (CFEqual(hit, window) ? hit : nil), CFEqual(top, window) else { return nil }
         return hit
     }
@@ -115,7 +115,7 @@ final class TrackpadWindow {
     }
 
     @discardableResult private func postMouse(_ type: NSEvent.EventType, at point: CGPoint, count: Int = 1) -> Bool {
-        guard let frame = Self.axFrame(window),
+        guard let frame = LiveAX.axFrame(window),
               let event = TrackpadEvents.mouse(type, at: point, in: frame, window: number, count: count) else { return false }
         if type == .leftMouseDown || type == .leftMouseDragged { lastButtonFrame = frame }
         event.postToPid(running.processIdentifier)
@@ -127,27 +127,27 @@ final class TrackpadWindow {
         var node = hitElement(at: point)
         for _ in 0..<32 {
             guard let element = node, !CFEqual(element, window) else { return }
-            if Self.attribute(element, kAXRoleAttribute) as? String == kAXScrollAreaRole,
-               let frame = Self.axFrame(element) {
-                let content = (Self.attribute(element, kAXContentsAttribute) as? [AXUIElement])?.first
-                let size = content.flatMap(Self.axFrame)?.size ?? .zero
+            if LiveAX.attribute(element, kAXRoleAttribute) as? String == kAXScrollAreaRole,
+               let frame = LiveAX.axFrame(element) {
+                let content = (LiveAX.attribute(element, kAXContentsAttribute) as? [AXUIElement])?.first
+                let size = content.flatMap(LiveAX.axFrame)?.size ?? .zero
                 let horizontal = setScrollBar(in: element, attribute: kAXHorizontalScrollBarAttribute, delta: dx,
                                               viewport: frame.width, content: size.width)
                 let vertical = setScrollBar(in: element, attribute: kAXVerticalScrollBarAttribute, delta: dy,
                                             viewport: frame.height, content: size.height)
                 if horizontal || vertical { return }
             }
-            node = Self.element(element, kAXParentAttribute)
+            node = LiveAX.element(element, kAXParentAttribute)
         }
     }
 
     private func setScrollBar(in area: AXUIElement, attribute: String, delta: Double, viewport: Double, content: Double) -> Bool {
-        guard delta != 0, let bar = Self.element(area, attribute),
-              let current = Self.attribute(bar, kAXValueAttribute) as? Double else { return false }
+        guard delta != 0, let bar = LiveAX.element(area, attribute),
+              let current = LiveAX.attribute(bar, kAXValueAttribute) as? Double else { return false }
         var settable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(bar, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue,
-              let value = TrackpadScroll.value(current: current, min: Self.attribute(bar, kAXMinValueAttribute) as? Double ?? 0,
-                  max: Self.attribute(bar, kAXMaxValueAttribute) as? Double ?? 1, delta: delta, viewport: viewport, content: content),
+              let value = TrackpadScroll.value(current: current, min: LiveAX.attribute(bar, kAXMinValueAttribute) as? Double ?? 0,
+                  max: LiveAX.attribute(bar, kAXMaxValueAttribute) as? Double ?? 1, delta: delta, viewport: viewport, content: content),
               focused else { return false }
         return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: value)) == .success
     }
@@ -156,11 +156,11 @@ final class TrackpadWindow {
     private func perform(_ action: TrackpadAction, at point: CGPoint) {
         let actual: TrackpadAction = action == .smartZoom ? (zoomed ? .zoomOut : .zoomIn) : action
         guard let path = Self.menuPath(actual, bundle: running.bundleIdentifier),
-              let menu = Self.element(app, kAXMenuBarAttribute),
-              let top = Self.children(menu).first(where: { Self.attribute($0, kAXTitleAttribute) as? String == path.menu }),
-              let submenu = Self.children(top).first,
-              let item = Self.children(submenu).first(where: { Self.attribute($0, kAXTitleAttribute) as? String == path.item }),
-              Self.attribute(item, kAXEnabledAttribute) as? Bool == true, focused, contains(point),
+              let menu = LiveAX.element(app, kAXMenuBarAttribute),
+              let top = LiveAX.children(menu).first(where: { LiveAX.attribute($0, kAXTitleAttribute) as? String == path.menu }),
+              let submenu = LiveAX.children(top).first,
+              let item = LiveAX.children(submenu).first(where: { LiveAX.attribute($0, kAXTitleAttribute) as? String == path.item }),
+              LiveAX.attribute(item, kAXEnabledAttribute) as? Bool == true, focused, contains(point),
               AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { return }
         if action == .smartZoom { zoomed.toggle() }
         else if actual == .zoomIn || actual == .zoomOut { zoomed = false }
@@ -182,22 +182,26 @@ final class TrackpadWindow {
         }
     }
 
-    private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+}
+
+@MainActor
+enum LiveAX {
+    static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
         return value
     }
 
-    private static func element(_ parent: AXUIElement, _ key: String) -> AXUIElement? {
+    static func element(_ parent: AXUIElement, _ key: String) -> AXUIElement? {
         guard let value = attribute(parent, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
 
-    private static func children(_ element: AXUIElement) -> [AXUIElement] {
+    static func children(_ element: AXUIElement) -> [AXUIElement] {
         attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
     }
 
-    private static func axFrame(_ element: AXUIElement) -> CGRect? {
+    static func axFrame(_ element: AXUIElement) -> CGRect? {
         guard let location = attribute(element, kAXPositionAttribute), CFGetTypeID(location) == AXValueGetTypeID(),
               let extent = attribute(element, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero, size = CGSize.zero

@@ -1,0 +1,126 @@
+import AppKit
+import Carbon
+
+@main @MainActor
+enum SlideControlChecks {
+    static func main() throws {
+        let epoch = UUID(), grant = UUID()
+        var session = SlideSession()
+        let first = SlideStep(grant: grant, sequence: 1, direction: .next)
+        let bytes = try JSONEncoder().encode(first)
+        precondition(SlideStep.read(bytes) == first)
+        for value in ["right", "command", "escape", "next,next"] {
+            precondition(SlideStep.read(Data(String(decoding: bytes, as: UTF8.self)
+                .replacingOccurrences(of: "next", with: value).utf8)) == nil)
+        }
+        precondition(SlideStep.read(bytes + Data(repeating: 32, count: 512)) == nil)
+        precondition(!session.accept(first, epoch: epoch, now: 10))
+        session.arm(grant, epoch: epoch)
+        precondition(!session.accept(first, epoch: UUID(), now: 10))
+        precondition(!session.accept(SlideStep(grant: UUID(), sequence: 1, direction: .next), epoch: epoch, now: 10))
+        precondition(session.accept(first, epoch: epoch, now: 10))
+        precondition(!session.accept(first, epoch: epoch, now: 10))
+        for seq in 2...8 {
+            precondition(session.accept(SlideStep(grant: grant, sequence: UInt64(seq), direction: .previous), epoch: epoch, now: 10))
+        }
+        let excess = SlideStep(grant: grant, sequence: 9, direction: .previous)
+        precondition(!session.accept(excess, epoch: epoch, now: 10) && !session.accept(excess, epoch: epoch, now: 11))
+        session.disarm()
+        precondition(!session.accept(SlideStep(grant: grant, sequence: 10, direction: .next), epoch: epoch, now: 11))
+        try checkGooglePlayers()
+        checkNativePlayers()
+        checkCommands()
+        print("PASS slide grant, epoch, replay and rate bounds; Google Slides URLs and focused player controls; native player windows and document-addressed previous/next Apple events")
+    }
+
+    private static func checkGooglePlayers() throws {
+        let base = "https://docs.google.com"
+        let regular = ["d/Deck_123/present?slide=id.g7", "d/Deck_123/preview#slide=id.p",
+                       "u/0/d/Deck_123/present", "d/Deck_123/embed?start=false",
+                       "d/Deck_123/pub?delayms=3000", "d/e/Deck_123/pubembed", "d/e/Deck_123/pub"]
+        for path in regular {
+            guard let page = GoogleSlidePage(url: URL(string: base + "/presentation/" + path)!) else {
+                preconditionFailure("Missing Google Slides player route \(path)")
+            }
+            precondition(page.deckID == "Deck_123" && page.playerRoute)
+        }
+        let workspace = GoogleSlidePage(url: URL(string: base + "/a/example.org/presentation/d/Deck_123/present")!)
+        precondition(workspace?.playerRoute == true)
+        let editing = GoogleSlidePage(url: URL(string: base + "/presentation/d/Deck_123/edit#slide=id.g7")!)
+        precondition(editing?.deckID == "Deck_123" && editing?.playerRoute == false)
+        for url in ["https://docs.google.com.evil.example/presentation/d/Deck/present",
+                    "https://docs.google.com@unrelated.example/presentation/d/Deck/present",
+                    "https://example.com/?next=https://docs.google.com/presentation/d/Deck/present",
+                    "http://docs.google.com/presentation/d/Deck/present", "https://docs.google.com:8080/presentation/d/Deck/present",
+                    base + "/document/d/Deck/present", base + "/presentation/d/Deck/edit/extra",
+                    base + "/presentation/d/Deck/copy", base + "/presentation/d//present",
+                    base + "/presentation/d/Deck%2Fedit/present", base + "/presentation/d/e/Deck/edit"] {
+            precondition(GoogleSlidePage(url: URL(string: url)!) == nil, url)
+        }
+        precondition(SlidePlayer.browserButton(labels: ["Previous (Left arrow)"]) == .previous)
+        precondition(SlidePlayer.browserButton(labels: ["Next slide"]) == .next)
+        precondition(SlidePlayer.browserButton(labels: ["Précédente (←)"]) == .previous)
+        precondition(SlidePlayer.browserButton(labels: ["punch-viewer-navbar-next"]) == .next)
+        precondition(SlidePlayer.browserButton(labels: ["punch-viewer-navbar-prev"]) == .previous)
+        precondition(SlidePlayer.navigationDirection(labels: ["Précédente (←)"], playerRoute: true, playerAncestor: false) == .previous)
+        precondition(SlidePlayer.navigationDirection(labels: ["Previous (Left arrow)"], playerRoute: true, playerAncestor: false) == .previous)
+        precondition(SlidePlayer.navigationDirection(labels: ["Next slide"], playerRoute: false, playerAncestor: false) == nil)
+        precondition(SlidePlayer.navigationDirection(labels: ["Next slide"], playerRoute: false, playerAncestor: true) == .next)
+        precondition(SlidePlayer.browserButton(labels: ["Next tab"]) == nil)
+        precondition(SlidePlayer.browserButton(labels: ["Previous slide", "Next slide"]) == nil)
+        precondition(SlidePlayer.isGooglePlayerMarker(["punch-viewer-navbar"]))
+        precondition(!SlidePlayer.isGooglePlayerMarker(["Slideshow button", "punch-editor-page"]))
+    }
+
+    private static func checkNativePlayers() {
+        let display = CGRect(x: -1440, y: 0, width: 1440, height: 900)
+        let window = display.insetBy(dx: 70, dy: 56)
+        func native(_ bundle: String, _ title: String, frame: CGRect = window, document: Bool = false,
+                    controls: Bool = true, editor: Bool = false, markers: [String] = []) -> Bool {
+            SlidePlayer.native(bundle: bundle, title: title, frame: frame, display: display,
+                               hasDocument: document, windowControls: controls, editorUI: editor, markers: markers)
+        }
+        let keynote = "com.apple.iWork.Keynote", ppt = "com.microsoft.Powerpoint"
+        precondition(native(ppt, "PowerPoint Slide Show - [Quarterly Workshop]"))
+        precondition(native("com.apple.Keynote", "Quarterly Workshop", frame: display, controls: false))
+        precondition(native(keynote, "Quarterly Workshop", frame: display, controls: false))
+        precondition(native(keynote, "Quarterly Workshop", markers: ["Slideshow"]))
+        precondition(!native(ppt, "Quarterly Workshop", document: true, editor: true))
+        precondition(!native(keynote, "Quarterly Workshop", frame: display, document: true, editor: true))
+        precondition(!native(keynote, "Presenter Display", frame: display, controls: false))
+        precondition(!native(keynote, "Quarterly Workshop", frame: display, controls: false, editor: true))
+        precondition(!native(keynote, "PowerPoint Slide Show - [Deck]", frame: window))
+        precondition(!native(ppt, "PowerPoint Slide Show - [Deck]", frame: window.offsetBy(dx: 900, dy: 0)))
+        precondition(!native("com.apple.TextEdit", "Slideshow", frame: display, controls: false))
+        precondition(!native("com.apple.systempreferences", "Slideshow", frame: display, controls: false))
+        for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXSheet", "AXDialog", "AXMenu"] {
+            precondition(SlidePlayer.unsafeFocus(role: role, subrole: "", editable: false), role)
+        }
+        precondition(SlidePlayer.unsafeFocus(role: "AXGroup", subrole: "AXSecureTextField", editable: false))
+        precondition(SlidePlayer.unsafeFocus(role: "AXGroup", subrole: "", editable: true))
+        precondition(!SlidePlayer.unsafeFocus(role: "AXWebArea", subrole: "", editable: false))
+    }
+
+    private static func checkCommands() {
+        let deck = NativeSlideShow.object("docu", form: formUniqueID, key: NSAppleEventDescriptor(string: "fixture-deck"))
+        for player in [NativeSlideShow.Player.keynote, .powerPoint] {
+            for direction in [SlideDirection.previous, .next] {
+                let event = NativeSlideShow.navigation(player, direction, pid: 423, document: deck)
+                let next = direction == .next
+                precondition(event.eventClass == NativeSlideShow.code(player == .keynote ? "Kntc" : "sPPT"))
+                if player == .keynote {
+                    precondition(event.eventID == NativeSlideShow.code(next ? "steF" : "steB"))
+                    precondition(event.attributeDescriptor(forKeyword: AEKeyword(keySubjectAttr))?.data == deck.data)
+                    precondition(event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) == nil)
+                } else {
+                    precondition(event.eventID == NativeSlideShow.code(next ? "SnxS" : "SpvS"))
+                    let view = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))!
+                    let window = view.forKeyword(AEKeyword(keyAEContainer))!
+                    precondition(view.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == NativeSlideShow.code("PSSv"))
+                    precondition(window.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == NativeSlideShow.code("pSSw"))
+                    precondition(window.forKeyword(AEKeyword(keyAEContainer))?.data == deck.data)
+                }
+            }
+        }
+    }
+}

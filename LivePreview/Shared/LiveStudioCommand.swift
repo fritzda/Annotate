@@ -31,8 +31,19 @@ struct LiveStudioCommand: Codable, Sendable {
         guard bytes.count <= LiveInk.maximumBytes + 1024, let epoch,
               let command = try? JSONDecoder().decode(Self.self, from: bytes),
               command.kind.hasPrefix("studio."), command.epoch == epoch else { return nil }
-        if command.kind == "studio.laser" {
-            guard bytes.count <= 512, command.laser?.isValid == true else { return nil }
+        if command.kind == "studio.laser" || command.laser != nil {
+            guard command.kind == "studio.laser", bytes.count <= 512, command.laser?.isValid == true,
+                  command.flag == nil, command.stroke == nil, command.payload == nil, command.requestID == nil,
+                  command.historyAction == nil, command.historyStatus == nil, command.historyDrawing == nil else { return nil }
+        }
+        if command.kind.hasPrefix("studio.slide") {
+            guard bytes.count <= 512, command.flag == nil, command.stroke == nil, command.historyAction == nil,
+                  command.historyStatus == nil, command.historyDrawing == nil, command.requestID == nil else { return nil }
+            switch command.kind {
+            case "studio.slideRequest", "studio.slideLeave": guard command.payload == nil else { return nil }
+            case "studio.slideStep", "studio.slideStatus": guard let payload = command.payload, payload.count <= 160 else { return nil }
+            default: return nil
+            }
         }
         if let drawing = command.historyDrawing {
             guard command.kind == "studio.historyResult", drawing.isValid else { return nil }
