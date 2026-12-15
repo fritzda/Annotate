@@ -12,7 +12,7 @@ The graphite toolbar uses mint to mark the active tool. On a 1169 × 806 pt wind
 
 Drag a temporary arrow and lift to dismiss it. The eye hides the drawing on both devices. Trash asks whether to clear the current display or all shared displays. On the Mac, choose **Annotation Toolbar…** and enable **Draw on Mac** to add marks to the same drawing.
 
-Select **Laser pointer** on the iPad, then touch and hold the canvas with a finger or Apple Pencil. A red dot follows the contact on the shared Mac display and disappears when you lift. You can point with annotations hidden or video frozen.
+Select **Laser pointer** on the iPad, then touch and hold the canvas with a finger or Apple Pencil. The dot uses the selected toolbar color on both the iPad and the shared Mac display and disappears when you lift. Double-tap or hold the Laser tool to choose a swatch from the current palette or edit its selected color. The drawing tools share that selection. You can point with annotations hidden or video frozen.
 
 **Canvas** switches between the live image and blank paper and offers a grid, dots or ruled lines. **Settings** controls appearance, hover, tool styles, paper and toolbar colors. Under **Save and share**, Save Drawing and Restore Drawing open the same named library. The drawing’s menu offers rename, replace and delete. **Save screenshot** opens the Files picker. **Current Overlay and Canvas** exports the currently shown background and visible ink. **Colored Canvas Only** uses the selected paper color beneath the visible ink. Both include active guides.
 

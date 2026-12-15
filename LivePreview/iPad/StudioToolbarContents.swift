@@ -58,6 +58,10 @@ final class StudioToolbarContents: UIStackView {
             button.accessibilityLabel = item.title
             button.accessibilityIdentifier = "studio." + item.rawValue
             button.accessibilityHint = "Touch and hold or tap twice for quick tool controls."
+            if item == .laser {
+                button.accessibilityHint = "Touch and hold or tap twice to choose a pointer color."
+                button.accessibilityCustomActions?.first?.name = "Choose laser color"
+            }
             button.layer.cornerRadius = 9
             button.layer.cornerCurve = .continuous
             button.addAction(UIAction { [weak studio] _ in studio?.select(item) }, for: .touchUpInside)
@@ -117,6 +121,7 @@ final class StudioToolbarContents: UIStackView {
             button.tintColor = active ? StudioRailStyle.mint : StudioRailStyle.glyph
             button.backgroundColor = active ? StudioRailStyle.selection : .clear
             button.accessibilityTraits = active ? [.button, .selected] : .button
+            if tool == .laser { button.accessibilityValue = studio.color.accessibilityName }
         }
         fit()
     }

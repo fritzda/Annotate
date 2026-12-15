@@ -23,6 +23,7 @@ struct StudioDetailedToolControls: View {
             } else if tool == .laser {
                 StudioSettingsGroup(title: tool.title, symbol: tool.symbol) {
                     Text("Touch and hold with a finger or Apple Pencil to point on the shared Mac display. Lift to dismiss the dot.")
+                    StudioLaserColorControls(studio: studio)
                 }
             } else if let styles = studio.feature(StudioMarkupStyles.self) {
                 StudioSettingsGroup(title: tool.title, symbol: tool.symbol) {

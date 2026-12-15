@@ -5,6 +5,12 @@ struct LiveInkPoint: Codable, Equatable, Sendable {
     let y: Double
 }
 
+/// A held contact on the display. The 24-bit sRGB color travels with its position.
+struct LiveLaserDot: Equatable, Sendable {
+    let point: LiveInkPoint
+    let rgb: UInt32
+}
+
 enum LiveHistoryAction: String, Codable {
     case undo, redo, clear, clearAll
 }

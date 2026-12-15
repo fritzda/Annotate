@@ -7,15 +7,22 @@ enum LiveInkRenderer {
         CGRect(x: point.x * size.width - 6, y: point.y * size.height - 6, width: 12, height: 12)
     }
 
-    static func drawLaser(at point: LiveInkPoint, in context: CGContext, size: CGSize) {
-        let bounds = laserBounds(at: point, size: size)
+    static func drawLaser(_ dot: LiveLaserDot, in context: CGContext, size: CGSize) {
+        let bounds = laserBounds(at: dot.point, size: size)
+        let red = CGFloat((dot.rgb >> 16) & 255) / 255
+        let green = CGFloat((dot.rgb >> 8) & 255) / 255
+        let blue = CGFloat(dot.rgb & 255) / 255
+        // Use a white rim when it has at least 3:1 contrast with the dot. Reverse both rings for light ink.
+        func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        let rim: CGFloat = luminance <= 0.30 ? 1 : 0
         context.saveGState()
         defer { context.restoreGState() }
-        context.setFillColor(gray: 0, alpha: 0.55)
+        context.setFillColor(gray: 1 - rim, alpha: 0.55)
         context.fillEllipse(in: bounds)
-        context.setFillColor(gray: 1, alpha: 1)
+        context.setFillColor(gray: rim, alpha: 1)
         context.fillEllipse(in: bounds.insetBy(dx: 1, dy: 1))
-        context.setFillColor(red: 1, green: 0.12, blue: 0.16, alpha: 1)
+        context.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: 1))
         context.fillEllipse(in: bounds.insetBy(dx: 2, dy: 2))
     }
 

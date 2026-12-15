@@ -18,7 +18,8 @@ struct StudioToolInspector: View {
     }
 
     var preferredSize: CGSize {
-        CGSize(width: 240, height: 16 + headerHeight + 4 + 44 + (tool.hasStrokeWidth && hasArrowTips ? 44 : 0))
+        let rows = tool == .laser || (tool.hasStrokeWidth && hasArrowTips) ? 2 : 1
+        return CGSize(width: 240, height: 16 + headerHeight + 4 + CGFloat(rows) * 44)
     }
 
     var body: some View {
@@ -40,7 +41,9 @@ struct StudioToolInspector: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("\(tool.title) stroke width")
                 }
-                if hasArrowTips {
+                if tool == .laser {
+                    StudioLaserColorControls(studio: studio)
+                } else if hasArrowTips {
                     StudioArrowTipPicker(styles: styles, tool: tool)
                         .frame(minHeight: 44)
                 } else if !tool.hasStrokeWidth {
@@ -99,6 +102,53 @@ struct StudioToolInspector: View {
         .accessibilityLabel("\(StudioSettingSlider.points(width)) stroke width")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("studio.widthPreset.\(Int(width))")
+    }
+}
+
+struct StudioLaserColorControls: View {
+    @ObservedObject var studio: LiveStudioPad
+
+    var body: some View {
+        if let inks = studio.feature(StudioInkPalettes.self) { picker(inks) }
+    }
+
+    private func picker(_ inks: StudioInkPalettes) -> some View {
+        let selected = inks.selectedSlot
+        return VStack(alignment: .leading, spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(Array(inks.swatches.enumerated()), id: \.offset) { slot, color in
+                            LaserSwatch(inks: inks, slot: slot, color: color, selected: slot == selected)
+                                .frame(width: 44, height: 44)
+                                .id(slot)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onAppear { proxy.scrollTo(selected) }
+                .onChange(of: selected) { _, slot in proxy.scrollTo(slot) }
+            }
+            .frame(height: 44)
+            Button(action: inks.editLaserColor) {
+                Label("Edit selected color…", systemImage: "eyedropper")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+            }
+        }
+    }
+
+    private struct LaserSwatch: UIViewRepresentable {
+        let inks: StudioInkPalettes
+        let slot: Int
+        let color: UIColor
+        let selected: Bool
+
+        func makeUIView(context: Context) -> InkSwatchButton {
+            let button = inks.makeSwatch(at: slot)
+            button.accessibilityIdentifier = "studio.laserSwatch.\(slot)"
+            return button
+        }
+        func updateUIView(_ button: InkSwatchButton, context: Context) { button.display(color: color, selected: selected) }
     }
 }
 

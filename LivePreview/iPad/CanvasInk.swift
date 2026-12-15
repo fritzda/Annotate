@@ -26,6 +26,10 @@ enum CanvasInk {
         return [0, 0, 0, unit(opacity)]
     }
 
+    static func rgb(_ value: UIColor) -> UInt32 {
+        color(value).prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
+    }
+
     private static func unit(_ value: CGFloat) -> Double {
         Double((max(0, min(1, value)) * 100_000).rounded()) / 100_000
     }

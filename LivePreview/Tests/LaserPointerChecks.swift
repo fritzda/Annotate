@@ -23,8 +23,9 @@ private enum LaserPointerChecks {
         precondition(history.move(.undo))
         view.snapshot = history.drawing
         let original = raster(view)
-        let pointer = LiveLaserPointer { view.laserPoint = $0 }
+        let pointer = LiveLaserPointer { view.laserDot = $0 }
         let a = LiveInkPoint(x: 0.25, y: 0.3), b = LiveInkPoint(x: 0.75, y: 0.6)
+        try checkPaletteColors(view, pointer: pointer, epoch: UUID())
         func deliver(_ phase: LiveLaserUpdate.Phase, _ sequence: UInt64, _ point: LiveInkPoint? = nil,
                      on stream: UUID? = nil) throws {
             let scope = stream ?? epoch
@@ -81,7 +82,37 @@ private enum LaserPointerChecks {
         precondition(raster(view) == original && view.snapshot == drawing)
         precondition(!history.record(view.snapshot) && history.status == LiveHistoryStatus(undoCount: 1, redoCount: 1))
         precondition(history.move(.undo) && history.drawing.strokes.isEmpty)
-        print("PASS Mac laser pixels, top-left coordinates, ordered release, stationary hold, expiry, display and link fences, and drawing history")
+        print("PASS Mac laser palette pixels and contrast, bounded RGB and legacy messages, ordered release, stationary hold, expiry, display and link fences, and drawing history")
+    }
+
+    private static func checkPaletteColors(_ view: LiveMacInk.InkView, pointer: LiveLaserPointer, epoch: UUID) throws {
+        pointer.bind(to: epoch)
+        func packet(_ phase: String, _ sequence: Int, rgb: Any, point: Bool = true) throws -> Data {
+            var laser: [String: Any] = ["phase": phase, "sequence": sequence, "rgb": rgb]
+            if point { laser["point"] = ["x": 0.25, "y": 0.3] }
+            return try JSONSerialization.data(withJSONObject: ["kind": "studio.laser", "epoch": epoch.uuidString, "laser": laser])
+        }
+        for (index, rgb) in [0x112D96, 0xFFFFFF, 0x000000].enumerated() {
+            let bytes = try packet(index == 0 ? "begin" : "move", index + 1, rgb: rgb)
+            let command = LiveStudioCommand.read(bytes, epoch: epoch)!
+            pointer.receive(command.laser!, epoch: epoch)
+            let pixels = raster(view)
+            let center = 4 * (160 * 30 + 40), ring = center + 4 * 4
+            let expected = [UInt8(rgb >> 16), UInt8((rgb >> 8) & 255), UInt8(rgb & 255), 255]
+            precondition(Array(pixels[center..<center + 4]) == expected, "Mac dot must use the received sRGB color")
+            if rgb == 0xFFFFFF { precondition(pixels[ring] < 80, "White needs a dark ring") }
+            if rgb == 0 { precondition(pixels[ring] > 175, "Black needs a light ring") }
+        }
+        for bad: Any in [-1, 0x1000000, 0.5, true, [1, 2, 3], "00ff00"] {
+            let bytes = try packet("move", 4, rgb: bad)
+            precondition(LiveStudioCommand.read(bytes, epoch: epoch) == nil, "Malformed laser color reached the overlay")
+        }
+        let coloredEnd = try packet("end", 4, rgb: 0, point: false)
+        precondition(LiveStudioCommand.read(coloredEnd, epoch: epoch) == nil)
+        var oversized = try packet("begin", 5, rgb: 0)
+        oversized.append(Data(repeating: 32, count: 513 - oversized.count))
+        precondition(LiveStudioCommand.read(oversized, epoch: epoch) == nil)
+        pointer.bind(to: nil)
     }
 
     private static func raster(_ view: LiveMacInk.InkView) -> [UInt8] {
