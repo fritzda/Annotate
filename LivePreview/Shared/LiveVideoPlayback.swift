@@ -21,6 +21,11 @@ struct LiveVideoPlayback {
     private(set) var phase: Phase = .unavailable
 
     var mayDecode: Bool { phase == .unavailable || phase == .live || phase == .waitingForFreshFrame }
+    var wantsFrozen: Bool { phase == .freezing || phase == .frozen }
+
+    /// Drop the previous epoch's picture but carry the user's freeze request into the new acknowledgement.
+    mutating func fenceDisplay() { phase = wantsFrozen ? .freezing : .unavailable }
+
     var mayToggle: Bool { phase == .live || phase == .frozen }
 
     mutating func requestToggle() -> LiveVideoMode? {
@@ -34,7 +39,7 @@ struct LiveVideoPlayback {
     mutating func accept(_ mode: LiveVideoMode) {
         switch (phase, mode) {
         case (.unavailable, .live): phase = .live
-        case (.freezing, .frozen): phase = .frozen
+        case (.unavailable, .frozen), (.freezing, .frozen): phase = .frozen
         case (.resuming, .live): phase = .waitingForFreshFrame
         default: break
         }

@@ -12,6 +12,18 @@ struct HostDisplayChecks {
         let firstEpoch = session.epoch
         precondition(!session.acceptsInk(epoch: firstEpoch))
         precondition(session.acknowledge(display: a, epoch: firstEpoch))
+        precondition(!session.videoFrozen)
+        session.rotateEpoch()
+        precondition(!session.acknowledge(display: a, epoch: firstEpoch, wantsFrozen: true) && !session.videoFrozen)
+        precondition(session.acknowledge(display: a, epoch: session.epoch, wantsFrozen: true) && session.videoFrozen)
+        session.rotateEpoch()
+        precondition(session.acknowledge(display: a, epoch: session.epoch) && session.videoFrozen)
+        let packet = try LiveDisplayControl.acknowledge(display: a, epoch: session.epoch, wantsFrozen: true).encode()
+        guard case let .acknowledge(acknowledgedDisplay, epoch, held) = try LiveDisplayControl.decode(packet) else {
+            preconditionFailure("Lost frozen display acknowledgement")
+        }
+        precondition(acknowledgedDisplay == a && epoch == session.epoch && held)
+        precondition(!HostDisplaySession().videoFrozen)
         let drawing = LiveInk(strokes: [.init(points: [.init(x: 0.5, y: 0.5)], width: 0.01, color: [1, 0, 0, 1])])
         session.replaceActiveDrawing(drawing)
         precondition(session.catalog.count == 1 && !session.select(UUID()))

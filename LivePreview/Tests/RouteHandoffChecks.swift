@@ -171,7 +171,7 @@ private final class RouteTrial {
         activated = true
         nextSource.onClose = nil
         nextSource.onMessage = { [self] type, data in
-            guard type == 7, case .acknowledge(display, newEpoch) = try? LiveDisplayControl.decode(data)
+            guard type == 7, case .acknowledge(display, newEpoch, _) = try? LiveDisplayControl.decode(data)
             else { fail("Unexpected new-route acknowledgement") }
             nextSource.sendLatest(type: 1, data: LiveDisplayPacket.wrap(sample, epoch: newEpoch))
         }

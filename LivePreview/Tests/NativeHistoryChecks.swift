@@ -34,6 +34,15 @@ private enum NativeHistoryChecks {
         }
         precondition(archive.bytes < 3 * 1024 * 1024)
         let cropped = PKDrawing(strokes: [marks[4], marks[105]])
+        let surface = LiveCanvasSurface()
+        let row = LiveDisplayDescriptor(id: UUID(), documentID: document, name: "Authorized fixture", width: 1024, height: 768, rotation: 0)
+        surface.reset()
+        _ = surface.configure(for: row)
+        surface.showFrozenDrawing()
+        surface.canvas.drawing = cropped
+        precondition(surface.video == nil && surface.canvas.superview?.isHidden == false && surface.canvas.drawing == cropped)
+        surface.reset()
+        precondition(surface.video == nil && surface.canvas.superview?.isHidden == true && surface.canvas.drawing.strokes.isEmpty)
         let erased = UUID()
         precondition(!archive.remember(cropped, document: document, revision: erased, size: size))
         precondition(archive.drawing(document: document, revision: erased, size: size) == cropped)

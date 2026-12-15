@@ -160,7 +160,7 @@ final class LiveCanvasSurface: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func install(_ video: LiveVideoView) {
-        pauseVideo()
+        self.video?.stop()
         self.video = video
         board.insertSubview(video, at: 0)
     }
@@ -191,6 +191,12 @@ final class LiveCanvasSurface: UIView {
             setNeedsLayout()
         }
         return size
+    }
+
+    func showFrozenDrawing() {
+        // Fencing the previous display removed its Metal view before this epoch was acknowledged.
+        guard video == nil else { return }
+        board.isHidden = false
     }
 
     func show(_ frame: LiveVideoFrame) {

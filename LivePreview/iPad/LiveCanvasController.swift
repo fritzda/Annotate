@@ -19,7 +19,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         let scene = owningScene ?? viewIfLoaded?.window?.windowScene
         return authorization == nil && !inBackground && !obscured && scene?.activationState == .foregroundActive
     }, session: { [weak self] in
-        guard let self, !inBackground, !obscured, authorization != nil, let raw = report?.record.runID,
+        guard let self, !inBackground, !obscured, !(link != nil && playback.wantsFrozen),
+              authorization != nil, let raw = report?.record.runID,
               let run = UUID(uuidString: raw), let route = connectedRoute else { return nil }
         return LivePadRouteActivity(run: run, route: route, live: link != nil && report?.record.authenticated == true)
     }, status: { [weak self] message in self?.statusLabel.text = message }, revoked: { [weak self] in
@@ -496,6 +497,11 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         connection.startReading()
     }
 
+    private var mayStageRoute: Bool {
+        !inBackground && !obscured && UIApplication.shared.isProtectedDataAvailable && playback.phase != .freezing &&
+            studio?.hasUnfinishedGesture != true && studio?.feature(StudioEditHistory.self)?.hasPendingActions != true
+    }
+
     /// A replacement first authenticates beside the existing link. Only then fence this
     /// display epoch and flush the final drawing ahead of Pause on its original transport.
     private func stageRoute(_ invitation: ProbeInvitation, proposal: UUID?) {
@@ -504,15 +510,14 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             guard let self, let original, link === original, sessionID == oldID else { return }
             if let proposal, let answer = try? LiveRouteHandoff.declined(proposal) { original.sendControl(answer) }
         }
-        guard !inBackground, !obscured, UIApplication.shared.isProtectedDataAvailable else { decline(); return }
+        guard mayStageRoute else { decline(); return }
         let failed = { [weak self] in
             if let self, sessionID == oldID { pairing.mediaFailed(invitation, run: report?.record.runID) }
             decline()
         }
         do {
             try routeCandidate.start(invitation, using: authorization) { [weak self, weak original] next, proven in
-                guard let self, let original, link === original, sessionID == oldID, !inBackground, !obscured,
-                      UIApplication.shared.isProtectedDataAvailable else {
+                guard let self, let original, link === original, sessionID == oldID, mayStageRoute else {
                     decline()
                     next.stop()
                     return
@@ -619,20 +624,21 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
         report.record.videoWidth = width
         report.record.videoHeight = height
-        if first {
-            guard let descriptor = selection.active, let baseline = pendingBaseline else { return }
-            restoreDrawing(baseline, document: descriptor.documentID)
-            pendingBaseline = nil
-            displayReady = true
-            report.record.strokeCount = baseline.strokes.count
-            report.record.state = "live"
-            report.record.phase = "displaying"
-            statusLabel.text = liveStatus
-            surface.canvas.isUserInteractionEnabled = true
-            UIApplication.shared.isIdleTimerDisabled = true
-            updateControls()
-        }
+        if first { activateDrawingSurface() }
+        report.record.phase = "displaying"
         report.save(immediately: first || resumed)
+    }
+
+    private func activateDrawingSurface() {
+        guard let descriptor = selection.active, let baseline = pendingBaseline, let report else { return }
+        restoreDrawing(baseline, document: descriptor.documentID)
+        pendingBaseline = nil
+        displayReady = true
+        report.record.state = "live"
+        statusLabel.text = liveStatus
+        surface.canvas.isUserInteractionEnabled = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        updateControls()
     }
 
     var retainedNativeRevisions: [UUID] {
@@ -653,6 +659,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         routeCandidate.cancel()
         connectedRoute = nil
         authorization = nil
+        playback = LiveVideoPlayback()
         sessionID = nil
         awaitingPauseTicket = false
         closingPause = nil
@@ -728,6 +735,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         guard displayReady, !obscured, !inBackground, let link, let epoch = activeDisplayEpoch,
               let mode = playback.requestToggle() else { return }
         if mode == .frozen {
+            routeCandidate.cancel()
             surface.video?.hold()
             stopDecoder()
         }
@@ -813,7 +821,8 @@ private extension LiveCanvasController {
                 _ = surface.configure(for: row)
                 pendingBaseline = ink
                 statusLabel.text = "Waiting for \(row.name)…"
-                link?.sendControl(try LiveDisplayControl.acknowledge(display: id, epoch: epoch).encode())
+                let acknowledgement = LiveDisplayControl.acknowledge(display: id, epoch: epoch, wantsFrozen: playback.wantsFrozen)
+                link?.sendControl(try acknowledgement.encode())
             case .suspended:
                 let previous = selection.active
                 selection.suspend()
@@ -829,6 +838,16 @@ private extension LiveCanvasController {
             updateControls()
         } else if let control = LiveVideoControl.read(bytes, epoch: activeDisplayEpoch), control.kind == .state {
             playback.accept(control.mode)
+            if !displayReady, playback.wantsFrozen, control.mode == .live {
+                // Older freeze-capable Macs ignore the acknowledgement's optional preference.
+                let hold = LiveVideoControl(kind: .request, epoch: control.epoch, mode: .frozen)
+                link?.sendControl(try JSONEncoder().encode(hold))
+            }
+            if playback.phase == .frozen, !displayReady, pendingBaseline != nil {
+                surface.showFrozenDrawing()
+                activateDrawingSurface()
+                report?.record.phase = "frozen"
+            }
             if playback.phase == .waitingForFreshFrame { surface.video?.resume() }
             updateVideoButton()
             if displayReady { statusLabel.text = liveStatus }
@@ -849,7 +868,7 @@ private extension LiveCanvasController {
             drawings.remember(previous.documentID, input: input, size: surface.canvas.bounds.size)
         }
         displayReady = false
-        playback = LiveVideoPlayback()
+        playback.fenceDisplay()
         report?.record.videoMode = nil
         pendingBaseline = nil
         lastSignature = nil

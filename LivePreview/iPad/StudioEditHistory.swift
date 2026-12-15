@@ -13,6 +13,7 @@ final class StudioEditHistory: LiveStudioFeature {
     private var waitForGesture: Task<Void, Never>?
     var available: Bool { studio.ready && epoch == studio.controller.activeDisplayEpoch && status != nil }
     var isReplaying: Bool { requestID != nil }
+    var hasPendingActions: Bool { isReplaying || !queued.isEmpty }
     var canUndo: Bool { available && status?.allows(.undo) == true }
     var canRedo: Bool { available && status?.allows(.redo) == true }
 

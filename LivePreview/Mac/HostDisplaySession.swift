@@ -101,6 +101,8 @@ struct HostDisplaySession {
     private(set) var selection: UUID?
     private(set) var epoch = UUID()
     private var acknowledged = false
+    // The local Share grant owns this choice. A new transport or display epoch cannot start capture.
+    var videoFrozen = false
 
     var active: Document? { documents.first { $0.descriptor.id == selection } }
     var catalog: [LiveDisplayDescriptor] { documents.map(\.descriptor).filter { permitted.contains($0.id) } }
@@ -151,9 +153,10 @@ struct HostDisplaySession {
         acknowledged = false
     }
 
-    mutating func acknowledge(display: UUID, epoch: UUID) -> Bool {
+    mutating func acknowledge(display: UUID, epoch: UUID, wantsFrozen: Bool = false) -> Bool {
         guard selection == display, self.epoch == epoch, !acknowledged else { return false }
         acknowledged = true
+        if wantsFrozen { videoFrozen = true }
         return true
     }
 

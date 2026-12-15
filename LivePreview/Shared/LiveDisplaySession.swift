@@ -24,7 +24,7 @@ struct LiveDisplayDescriptor: Codable, Equatable {
 enum LiveDisplayControl {
     case catalog([LiveDisplayDescriptor])
     case activate(display: UUID, epoch: UUID, ink: LiveInk)
-    case acknowledge(display: UUID, epoch: UUID)
+    case acknowledge(display: UUID, epoch: UUID, wantsFrozen: Bool = false)
     case select(display: UUID, epoch: UUID)
     case awaitSelection(epoch: UUID)
     case suspended
@@ -37,6 +37,7 @@ enum LiveDisplayControl {
         var display: UUID?
         var epoch: UUID?
         var ink: LiveInk?
+        var wantsFrozen: Bool?
     }
 
     func encode() throws -> Data {
@@ -48,8 +49,8 @@ enum LiveDisplayControl {
         case let .activate(display, epoch, ink):
             guard ink.isValid else { throw Invalid.message }
             record = Record(kind: "display.activate", display: display, epoch: epoch, ink: ink)
-        case let .acknowledge(display, epoch):
-            record = Record(kind: "display.acknowledge", display: display, epoch: epoch)
+        case let .acknowledge(display, epoch, wantsFrozen):
+            record = Record(kind: "display.acknowledge", display: display, epoch: epoch, wantsFrozen: wantsFrozen ? true : nil)
         case let .select(display, epoch):
             record = Record(kind: "display.select", display: display, epoch: epoch)
         case .awaitSelection(let epoch):
@@ -79,7 +80,7 @@ enum LiveDisplayControl {
             return .activate(display: id, epoch: epoch, ink: ink)
         case "display.acknowledge":
             guard let id = record.display, let epoch = record.epoch else { throw Invalid.message }
-            return .acknowledge(display: id, epoch: epoch)
+            return .acknowledge(display: id, epoch: epoch, wantsFrozen: record.wantsFrozen == true)
         case "display.select":
             guard let id = record.display, let epoch = record.epoch else { throw Invalid.message }
             return .select(display: id, epoch: epoch)

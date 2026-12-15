@@ -653,7 +653,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let routes = hint.choices(for: id, suppressed: suppressed, cableAvailable: LiveMacCableTransport.isAvailable)
             guard let preferred = routes.first else { return unavailable }
             if link != nil {
-                guard hint.session == id, routeCandidate == nil, let current = activeRoute?.media,
+                guard !documents.videoFrozen, hint.session == id, routeCandidate == nil, let current = activeRoute?.media,
                       preferred.priority < current.priority else { return .waiting }
                 do { try openRoute(HostConnectionRoute(preferred), address: nil, replacing: true, id: id) }
                 catch { failedRoutes.record(preferred, run: id) }
@@ -814,9 +814,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func receiveDisplay(_ message: LiveDisplayControl) throws {
         switch message {
-        case let .acknowledge(handle, epoch):
-            guard state == "switching", documents.acknowledge(display: handle, epoch: epoch) else { return }
-            startMedia(epoch: epoch)
+        case let .acknowledge(handle, epoch, wantsFrozen):
+            guard state == "switching", documents.acknowledge(display: handle, epoch: epoch, wantsFrozen: wantsFrozen) else { return }
+            if documents.videoFrozen { activateFrozenDisplay(epoch: epoch) }
+            else { startMedia(epoch: epoch) }
         case let .select(handle, epoch):
             guard documents.epoch == epoch else { return }
             guard documents.catalog.contains(where: { $0.id == handle }) else {
@@ -830,7 +831,34 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// A new authorized epoch can accept ink while its iPad canvas has no shared screen pixels.
+    private func activateFrozenDisplay(epoch: UUID) {
+        guard let peer = link, let doc = documents.active, let screen = doc.grant.authorizedScreen() else {
+            displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
+            return
+        }
+        let handle = doc.descriptor.id
+        let overlay = overlays[handle] ?? LiveMacInk(screen: screen, visible: annotationsVisible)
+        overlays[handle] = overlay
+        overlay.show(doc.drawing)
+        frozenGrantWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard let self, documents.epoch == epoch else { return }
+                guard sharePeer?.permits(pairing.peer) == true, doc.grant.authorizedScreen() != nil else {
+                    finish("The frozen display or its sharing permission changed.", failed: true)
+                    return
+                }
+            }
+        }
+        capturePhase = "frozen"
+        setState("live", "Video frozen on iPad. Drawing is still live.")
+        onStudioDisplayChange?(handle, peer)
+        publishVideoMode(.frozen, epoch: epoch)
+    }
+
     private func startMedia(epoch: UUID) {
+        guard !documents.videoFrozen else { return }
         guard let id = current, let generation = peerGeneration, let peer = link,
               let doc = documents.active, let screen = doc.grant.authorizedScreen() else {
             displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
@@ -923,12 +951,19 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 finish(error.localizedDescription, failed: true)
                 return
             }
+            documents.videoFrozen = true
+            if automatic, routeCandidate != nil {
+                cancelRouteCandidate()
+                route.isEnabled = true
+                displays.isEnabled = true
+            }
             stopVideoProducer()
             capturePhase = "frozen"
             setState("live", "Video frozen on iPad. Drawing is still live.")
             publishVideoMode(.frozen, epoch: epoch)
         case .live:
             guard frozenGrantWatch != nil, capture == nil else { return }
+            documents.videoFrozen = false
             startMedia(epoch: epoch)
         }
     }
