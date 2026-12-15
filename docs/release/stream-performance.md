@@ -2,6 +2,20 @@
 
 Tap **LIVE** beside the iPad display selector to hold the last displayed picture. Ink remains interactive on both devices. The Mac desktop and its other screen-sharing or webcam apps continue normally. Annotate stops its ScreenCaptureKit stream and hardware encoder, and the iPad releases its decoder. The Mac continues checking the original capture grant every 400 ms. Tap **Frozen** to start a new capture. The iPad keeps the held picture until the first fresh frame is ready. Switching displays, changing peers, entering the background or losing the grant clears the held picture. Older peers use the existing live-video protocol.
 
+## Signed Mac and iPad run
+
+An Apple silicon M4 Mac streamed its selected display to a paired A16 iPad over USB at 1440 × 936. The iPad user tapped **LIVE**, held the picture, and tapped **Frozen** to resume. Both devices reported the same session throughout. On resumption the iPad presented more than 700 fresh pictures after the freeze checkpoint.
+
+The Mac showed a moving test window while a separate hardware H.264 encoder processed generated 1280 × 720 frames at a target of 30 fps. CPU here is the Annotate host process's cumulative CPU time divided by wall time, with 100% equal to one core.
+
+| Annotate mode | Seconds sampled | Host CPU | Pictures offered |
+| --- | ---: | ---: | ---: |
+| Previous build, live | 18.25 | 8.77% | 417 |
+| Revised build, live | 19.55 | 7.57% | 328 |
+| Revised build, frozen | 18.40 | 0.33% | 0 |
+
+Each row is one desktop sample. The live runs delivered different picture counts and the desktop workload varied. The second encoder exercised competition for hardware encoding. Measuring a conferencing app, camera capture, whole-system power or Pencil latency requires a separate workload. Ordinary iPad presentation also skips the diagnostic CPU readback of decoded GPU surfaces. A Debug build can opt in with `--measure-decoded-pixels`.
+
 ## Synthetic measurements
 
 On December 15, 2026, the M4 Mac running macOS 26.7.3 compiled the encoder with Swift 6 and optimization enabled. Each workload submitted 120 generated NV12 surfaces as quickly as the encoder could process them. The stationary workload alternated two surfaces with identical pixels. The changing workload moved a small cursor across a patterned synthetic page. The table reports medians of five runs per revision, alternating the measurement order, against baseline `4e1f9d3`. Process CPU includes user and system time for the test executable. Elapsed time includes the hardware encoding wait.
