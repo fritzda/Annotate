@@ -40,6 +40,8 @@ final class LiveStudioPad {
     var canvasColor = UIColor.white { didSet { applyBackdrop() } }
     var canvasOpacity: CGFloat = 1 { didSet { applyBackdrop() } }
     var canvas: PKCanvasView { surface.canvas }
+    var hasUnfinishedGesture: Bool { anchor != nil || input.hasUnfinishedGesture }
+    var replayingHistory: Bool { feature(StudioEditHistory.self)?.isReplaying == true }
     var ready: Bool { controller.activeDisplayEpoch != nil && canvas.isUserInteractionEnabled }
     var currentStyle: (width: CGFloat, opacity: CGFloat) {
         style?(tool) ?? (tool == .marker ? 18 : 4, tool == .marker ? 0.45 : 1)
@@ -216,8 +218,8 @@ final class LiveStudioPad {
     private func applyVisibility() {
         canvas.alpha = visible ? 1 : 0
         overlay.isHidden = !visible
-        touchView.isUserInteractionEnabled = ready && ((!tool.isPencilKit && visible) || tool == .cursor)
-        canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit
+        touchView.isUserInteractionEnabled = ready && !replayingHistory && ((!tool.isPencilKit && visible) || tool == .cursor)
+        canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit && !replayingHistory
     }
 
     private func applyBackdrop() {

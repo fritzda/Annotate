@@ -6,6 +6,7 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
     private let canvas: PKCanvasView
     private(set) var committed = [LiveInkStroke]()
     private(set) var committedDrawing = PKDrawing()
+    private(set) var nativeRevision: UUID?
     private var previewPoints = [LiveInkPoint]()
     private var previewTool: PKInkingTool?
     private var previewBaseCount = 0
@@ -45,16 +46,18 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         previewPoints = []
         committed = []
         committedDrawing = PKDrawing()
+        nativeRevision = nil
         lastSent = nil
         lastWasPreview = false
         lastPreview = -.infinity
     }
 
-    func restore(_ drawing: PKDrawing, strokes: [LiveInkStroke]) {
+    func restore(_ drawing: PKDrawing, strokes: [LiveInkStroke], nativeRevision: UUID? = nil) {
         reset()
         canvas.drawing = drawing
         canvas.undoManager?.removeAllActions()
         committedDrawing = drawing
+        self.nativeRevision = nativeRevision
         committed = strokes
     }
 
@@ -81,8 +84,14 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         send(committed, vectors: vectors, isPreview: false)
     }
 
+    var hasUnfinishedGesture: Bool {
+        let state = canvas.drawingGestureRecognizer.state
+        return reconcile != nil || state == .began || state == .changed
+    }
+
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard canvas.isUserInteractionEnabled else { return }
+        let state = canvas.drawingGestureRecognizer.state
+        guard canvas.isUserInteractionEnabled, state != .began, state != .changed else { return }
         if previewTool != nil, canvas.drawing.strokes.count == previewBaseCount { return }
         scheduleCommit()
     }
@@ -121,6 +130,7 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         }
         if committedDrawing != drawing {
             committedDrawing = drawing
+            nativeRevision = drawing.strokes.isEmpty ? nil : UUID()
             committed = CanvasInk.committed(drawing, in: canvas.bounds.size)
         }
         onCommitted?(drawing.strokes.count + vectors.count)
@@ -170,9 +180,10 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
     }
 
     private func send(_ strokes: [LiveInkStroke], vectors: [LiveInkStroke], isPreview: Bool) {
-        guard LiveInk(strokes: strokes + vectors) != lastSent || isPreview != lastWasPreview,
-              let snapshot = Self.fittedSnapshot(strokes, vectors: vectors, isPreview: isPreview) else { return }
-        let ink = LiveInk(strokes: snapshot.strokes + vectors)
+        let revision = isPreview ? nil : nativeRevision
+        guard LiveInk(strokes: strokes + vectors, nativeRevision: revision) != lastSent || isPreview != lastWasPreview,
+              let snapshot = Self.fittedSnapshot(strokes, vectors: vectors, isPreview: isPreview, nativeRevision: revision) else { return }
+        let ink = LiveInk(strokes: snapshot.strokes + vectors, nativeRevision: revision)
         guard ink != lastSent || isPreview != lastWasPreview else { return }
         if !isPreview { committed = snapshot.strokes }
         lastSent = ink
@@ -181,12 +192,12 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
     }
 
     /// A restore must fit the same committed update as a pen edit before replacing the user's board.
-    static func fittedSnapshot(_ strokes: [LiveInkStroke], vectors: [LiveInkStroke], isPreview: Bool)
+    static func fittedSnapshot(_ strokes: [LiveInkStroke], vectors: [LiveInkStroke], isPreview: Bool, nativeRevision: UUID? = nil)
         -> (strokes: [LiveInkStroke], bytes: Data)? {
         guard vectors.count <= LiveInk.maximumStrokes, strokes.count <= LiveInk.maximumStrokes - vectors.count else { return nil }
         var sampled = strokes
         while true {
-            let ink = LiveInk(strokes: sampled + vectors)
+            let ink = LiveInk(strokes: sampled + vectors, nativeRevision: nativeRevision)
             if let bytes = try? LiveDisplayInkUpdate.encode(ink, isPreview: isPreview) {
                 return (sampled, bytes)
             }

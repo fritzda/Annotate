@@ -113,7 +113,7 @@ final class LiveVideoView: UIView {
 /// Keep PencilKit in stable display coordinates while the view resizes or rotates.
 @MainActor
 final class LiveCanvasSurface: UIView {
-    let canvas = PKCanvasView()
+    let canvas = LiveHistoryCanvas()
     /// Static backdrop and display guides sit between the Metal frame and all annotations.
     let backdrop = UIView()
     let guides = UIView()

@@ -19,6 +19,8 @@ final class LiveStudioMac {
     unowned let host: HostWindow
     private(set) weak var link: LiveLink?
     private var features: [any LiveStudioMacFeature] = []
+    private(set) lazy var history = StudioMacHistory(studio: self)
+    var historyControls: [NSButton] { history.buttons }
     var menuItems: [NSMenuItem] { features.flatMap { $0.menuItems() } }
     var cursorControl: NSButton? {
         features.compactMap { $0 as? StudioMacTrackpad }.first?.displayButton
@@ -26,7 +28,7 @@ final class LiveStudioMac {
 
     init(host: HostWindow) {
         self.host = host
-        features = LiveStudioMacFeatures.types.map { $0.init(studio: self) }
+        features = [history] + LiveStudioMacFeatures.types.map { $0.init(studio: self) }
         host.onStudioControl = { [weak self] data, peer in
             guard let self, self.link === peer, let command = LiveStudioCommand.read(data, epoch: self.host.activeDisplayEpoch),
                   self.host.activeScreen != nil else { return false }

@@ -8,7 +8,7 @@ final class StudioDrawingLibrary: LiveStudioFeature {
     init(studio: LiveStudioPad) { self.studio = studio }
 
     private var active: LibraryDisplayTarget? {
-        guard let studio, studio.ready, let display = studio.controller.activeDisplayID,
+        guard let studio, studio.ready, !studio.replayingHistory, let display = studio.controller.activeDisplayID,
               let epoch = studio.controller.activeDisplayEpoch else { return nil }
         return LibraryDisplayTarget(display: display, epoch: epoch)
     }
@@ -40,12 +40,13 @@ final class StudioDrawingLibrary: LiveStudioFeature {
         let size = studio.canvas.bounds.size
         let native = try saved.drawing(fittedTo: size)
         let freehand = CanvasInk.committed(native, in: size)
-        guard let snapshot = LiveCanvasInput.fittedSnapshot(freehand, vectors: saved.vectors, isPreview: false)
+        let revision = native == studio.input.committedDrawing ? studio.input.nativeRevision : (native.strokes.isEmpty ? nil : UUID())
+        guard let snapshot = LiveCanvasInput.fittedSnapshot(freehand, vectors: saved.vectors, isPreview: false, nativeRevision: revision)
         else { throw DrawingLibrary.Failure.tooLarge }
 
         // All reads and validation completed. Publish both layers together on the active epoch.
         if studio.draft != nil { studio.send("draft") }
-        studio.input.restore(native, strokes: snapshot.strokes)
+        studio.input.restore(native, strokes: snapshot.strokes, nativeRevision: revision)
         studio.replaceVectors(saved.vectors)
     }
 }

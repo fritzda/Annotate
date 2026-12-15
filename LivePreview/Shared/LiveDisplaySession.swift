@@ -114,11 +114,12 @@ enum LiveDisplayInkUpdate {
     private struct Update: Codable {
         let strokes: [LiveInkStroke]
         let preview: Bool?
+        var nativeRevision: UUID?
     }
 
     static func encode(_ ink: LiveInk, isPreview: Bool) throws -> Data {
         guard ink.isValid else { throw Invalid.drawing }
-        let bytes = try JSONEncoder().encode(Update(strokes: ink.strokes, preview: isPreview ? true : nil))
+        let bytes = try JSONEncoder().encode(Update(strokes: ink.strokes, preview: isPreview ? true : nil, nativeRevision: ink.nativeRevision))
         guard bytes.count <= LiveInk.maximumBytes + (isPreview ? 16 : 0) else { throw Invalid.drawing }
         return bytes
     }
@@ -126,7 +127,7 @@ enum LiveDisplayInkUpdate {
     static func read(_ data: Data) -> (ink: LiveInk, isPreview: Bool)? {
         guard data.count <= LiveInk.maximumBytes + 16, let update = try? JSONDecoder().decode(Update.self, from: data)
         else { return nil }
-        let ink = LiveInk(strokes: update.strokes)
+        let ink = LiveInk(strokes: update.strokes, nativeRevision: update.nativeRevision)
         let preview = update.preview == true
         guard ink.isValid, data.count <= LiveInk.maximumBytes + (preview ? 16 : 0) else { return nil }
         return (ink, preview)

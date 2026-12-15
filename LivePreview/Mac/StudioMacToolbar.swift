@@ -35,7 +35,7 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
         color.setAccessibilityLabel("Mac ink color")
         width.setAccessibilityLabel("Mac line width")
         width.widthAnchor.constraint(equalToConstant: 78).isActive = true
-        let controls = NSStackView(views: [mode,tool,color,NSTextField(labelWithString: "Width"),width])
+        let controls = NSStackView(views: [mode,tool,color,NSTextField(labelWithString: "Width"),width] + studio.historyControls)
         controls.edgeInsets = .init(top: 9, left: 12, bottom: 9, right: 12)
         controls.spacing = 8
         panel.contentView = controls
@@ -121,7 +121,7 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
                 } else { sendDraft(nil, epoch: epoch) }
             } else {
                 // Older iPads understand a fresh display baseline.
-                let next = LiveInk(strokes: current.strokes + [mark])
+                let next = LiveInk(strokes: current.strokes + [mark], nativeRevision: current.nativeRevision)
                 if (try? LiveDisplayInkUpdate.encode(next, isPreview: false)) != nil { studio.host.replaceActiveDrawing(next) }
             }
         } else {
