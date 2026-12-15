@@ -13,6 +13,11 @@ enum LivePadStartup {
     static func mark(_ stage: Stage) {
         guard !stages.contains(stage) else { return }
         stages.append(stage)
+        if stage == .appStarted && !LiveDevelopmentInvitations.enabled {
+            // Discard an unconsumed file from a previously installed development build.
+            let old = FileManager.default.temporaryDirectory.appendingPathComponent("live-invitation.json")
+            try? FileManager.default.removeItem(at: old)
+        }
         struct Milestones: Encodable {
             let startedAt: Date
             let updatedAt: Date
@@ -32,11 +37,13 @@ enum LivePadStartup {
     }
 }
 
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
 struct LivePadInvitation: Decodable {
     let runID: String
     let invitation: String
 
     static func take() throws -> Self? {
+        guard LiveDevelopmentInvitations.enabled else { return nil }
         let files = FileManager.default
         let url = files.temporaryDirectory.appendingPathComponent("live-invitation.json")
         guard files.fileExists(atPath: url.path) else { return nil }
@@ -54,6 +61,8 @@ struct LivePadInvitation: Decodable {
         return envelope
     }
 }
+
+#endif
 
 @MainActor
 final class LivePadStatus {

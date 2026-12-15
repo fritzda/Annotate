@@ -17,10 +17,13 @@ private struct HostReport: Codable {
     let bluetoothChannels: String?
 }
 
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
 private struct TabletInvitation: Encodable {
     let runID: String
     let invitation: String
 }
+
+#endif
 
 private enum HostConnectionRoute: Int, CaseIterable {
     case local, nearby, cable, bluetooth
@@ -59,6 +62,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var screens = [HostDisplayGrant]()
     private var current: UUID?
+    private var sharePeer: LiveSharePeer?
     private var lastRun: UUID?
     private var documents = HostDisplaySession()
     private var macAdditions = MacInkAdditions()
@@ -172,7 +176,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(displayChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
-        let args = Array(CommandLine.arguments.dropFirst())
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+        let args = CommandLine.arguments.dropFirst().filter { $0 != "--development-invitations" }
         if args.first == "--share" {
             guard args.count == 4, let selected = UInt32(args[1]), let index = screens.firstIndex(where: { $0.id == selected }),
                   let id = UUID(uuidString: args[3]) else {
@@ -195,6 +200,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             displays.selectItem(at: index)
             start(id)
         }
+#endif
     }
 
     @objc private func reveal() { window.makeKeyAndOrderFront(nil); NSApp.activate() }
@@ -205,7 +211,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func pairingAvailable(_ notification: Notification) { pairing.start() }
     func applicationWillTerminate(_ notification: Notification) { pairing.stop(); finish("Annotate Live quit.") }
-    func windowWillClose(_ notification: Notification) { finish("Sharing stopped on the Mac.") }
+    func windowWillClose(_ notification: Notification) {
+        pairing.closeEnrollmentWindow()
+        finish("Sharing stopped on the Mac.")
+    }
 
     private func listDisplays() {
         let previous = selectedMacDisplay
@@ -353,6 +362,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggle() {
         if current != nil { stopButton(); return }
+        guard LiveSharePeer(pairing.peer) != nil else {
+            text.stringValue = "Pair an iPad before sharing a display."
+            return
+        }
         if !CGPreflightScreenCaptureAccess() {
             _ = CGRequestScreenCaptureAccess()
             text.stringValue = "Allow Screen Recording for Annotate Live, then reopen this window."
@@ -363,6 +376,11 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func start(_ id: UUID) {
         guard current == nil else { return }
+        guard let grant = LiveSharePeer(pairing.peer) else {
+            text.stringValue = "Pair an iPad before sharing a display."
+            return
+        }
+        sharePeer = grant
         current = id
         lastRun = id
         frames = 0; updates = 0; strokes = 0
@@ -374,8 +392,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard CGPreflightScreenCaptureAccess() else { throw ProbeFailure("Screen Recording access is required.") }
             guard let selection = selectedMacDisplay, selection.authorizedScreen() != nil
             else { throw ProbeFailure("Choose an active, independently addressable display.") }
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
+            try LiveHostCache.prepare(directory)
             let lock = open(directory.appendingPathComponent("session.lock").path, O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_RDWR, 0o600)
             guard lock >= 0 else { throw ProbeFailure("The local session could not be created.") }
             guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
@@ -383,6 +400,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 throw ProbeFailure("Another Annotate Live window is already sharing. Stop that session first.")
             }
             lease = lock
+            guard fchmod(lock, 0o600) == 0 else { throw ProbeFailure("The local session could not be protected.") }
             try? FileManager.default.removeItem(at: invitationURL)
             var resource = URLResourceValues()
             resource.isExcludedFromBackup = true
@@ -469,9 +487,10 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             activeRoute = choice
             listeningAddress = boundAddress
         }
+        server.requiresRememberedRequest = sharePeer?.isRemembered == true && !(replacing && link != nil)
         server.allowsRememberedReturn = { [weak self, weak server] in
             guard let self, let server, current == id, listener === server || routeCandidate === server else { return false }
-            return pairing.peer != nil && activeScreen != nil
+            return sharePeer?.isRemembered == true && sharePeer?.permits(pairing.peer) == true && activeScreen != nil
         }
         server.onDiagnostic = { [weak self, weak server] event in
             guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
@@ -479,7 +498,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             writeReport(force: true)
         }
         server.start(onInvitation: { [weak self, weak server] invitation in
-            guard let self, let server, current == id, listener === server || routeCandidate === server else { return }
+            guard let self, let server, current == id, sharePeer?.permits(pairing.peer) == true,
+                  listener === server || routeCandidate === server else { return }
             do {
                 if routeCandidate === server, let link {
                     let bytes = try LiveRouteHandoff.encode(invitation)
@@ -487,9 +507,12 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     setState("changingRoute", "Connecting the iPad over \(choice.title)…")
                     link.sendControl(bytes)
                 } else {
-                    let bytes = try JSONEncoder().encode(TabletInvitation(runID: id.uuidString, invitation: invitation.text))
-                    try bytes.write(to: invitationURL, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: invitationURL.path)
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+                    if LiveDevelopmentInvitations.enabled, sharePeer?.isRemembered == false {
+                        let bytes = try JSONEncoder().encode(TabletInvitation(runID: id.uuidString, invitation: invitation.text))
+                        try LiveHostCache.write(bytes, to: invitationURL)
+                    }
+#endif
                     text.stringValue = "Waiting for the iPad on \(choice.title)."
                 }
             } catch {
@@ -548,7 +571,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return .waiting
         }
-        guard request.stoppedRun != id, activeScreen != nil, link == nil else { return .waiting }
+        guard sharePeer?.isRemembered == true, sharePeer?.permits(pairing.peer) == true,
+              request.stoppedRun != id, activeScreen != nil, link == nil else { return .waiting }
         if let offer = (routeCandidate ?? listener)?.invitationForRememberedPeer() {
             return LivePairOffer(runID: id, invitation: offer.text)
         }
@@ -581,7 +605,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func connected(_ peer: LiveLink, id: UUID) {
-        guard current == id, link == nil else { peer.stop(); return }
+        guard current == id, link == nil, sharePeer?.permits(pairing.peer) == true else { peer.stop(); return }
         guard HostDisplayGrant.canShare else {
             peer.stop()
             finish("Screen sharing permission or the Mac session changed.")
@@ -863,6 +887,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func finish(_ message: String, failed: Bool = false) {
         guard current != nil else { return }
         current = nil
+        sharePeer = nil
         if lease >= 0 { try? FileManager.default.removeItem(at: invitationURL) }
         pausedDisplayWatch?.cancel()
         pausedDisplayWatch = nil
@@ -900,7 +925,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 bluetoothLastFrameRoundTripMs: activeRoute == .bluetooth ? frameRoundTripMs : nil,
                                 bluetoothChannels: LiveMacBluetoothTransport.shared.channelSummary)
         if let data = try? JSONEncoder().encode(status) {
-            try? data.write(to: directory.appendingPathComponent("status.json"), options: .atomic)
+            try? LiveHostCache.write(data, to: directory.appendingPathComponent("status.json"))
         }
     }
 }

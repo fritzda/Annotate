@@ -330,6 +330,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private func connectIfInvited(manual: Bool = false) {
         guard authorization == nil, view.window != nil, !inBackground,
               UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .background else { return }
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
         do {
             guard let envelope = try LivePadInvitation.take() else {
                 if manual { pairing.choose() }
@@ -344,6 +345,9 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             authorization = LivePadResume(invitation)
             connect(invitation, resuming: false)
         } catch { statusLabel.text = "Couldn’t read the Mac invitation" }
+#else
+        if manual { pairing.choose() }
+#endif
     }
 
     private func resumeIfReady() {

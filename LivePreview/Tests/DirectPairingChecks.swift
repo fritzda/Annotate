@@ -10,12 +10,21 @@ final class LiveMacCableTransport {
     func stop() { Self.port = nil }
 }
 
+private final class MemoryPairStore: LivePairStoring {
+    private var saved: LivePairRecord?
+    func read() throws -> LivePairRecord? { saved }
+    func add(_ peer: LivePairRecord) throws {
+        guard saved == nil else { throw LivePairWire.invalid }
+        saved = peer
+    }
+    func forget() throws { saved = nil }
+}
+
 @main @MainActor
 private enum DirectPairingChecks {
     static func main() async throws {
         _ = NSApplication.shared
-        let store = LivePairKeychain(account: "test-direct-discovery-" + UUID().uuidString)
-        defer { try? store.forget() }
+        let store = MemoryPairStore()
         var wireless: NWListener?
         let host = LiveMacPairing(store: store) { _ in
             let listener = try LiveCableIO.localListener(.any)
@@ -24,15 +33,18 @@ private enum DirectPairingChecks {
         }
         defer { host.stop() }
         host.start()
+        guard wireless == nil, LiveMacCableTransport.port == nil,
+              let pair = button("Pair an iPad", in: host.controls) else { throw ProbeFailure("The unpaired host must start dormant with a Pair action.") }
+        pair.performClick(nil)
         try await wait { LiveMacCableTransport.port != nil && wireless?.state == .ready }
         guard let port = LiveMacCableTransport.port, let first = wireless,
               let status = field("pairingStatus", in: host.controls),
-              let routes = field("pairingRoutes", in: host.controls) else { throw LivePairWire.invalid }
+              let routes = field("pairingRoutes", in: host.controls) else { throw ProbeFailure("The active setup endpoint or status views are missing.") }
         let denied = NWError.dns(-65555)
         first.stateUpdateHandler?(.failed(denied))
-        guard !routes.isHidden, routes.stringValue.contains("USB"), routes.stringValue.contains("Bluetooth"),
-              let pair = button("Pair an iPad", in: host.controls) else { throw LivePairWire.invalid }
-        pair.performClick(nil)
+        guard !routes.isHidden, routes.stringValue.contains("USB"), routes.stringValue.contains("Bluetooth") else {
+            throw ProbeFailure("The Wi-Fi denial must preserve direct pairing alternatives.")
+        }
         let client = LiveCableIO.localConnection(port)
         LiveCableIO.start(client)
         defer { client.cancel() }
@@ -63,7 +75,26 @@ private enum DirectPairingChecks {
         guard codeSurvived, let local = try store.read(), local.secret == stored?.secret else {
             throw ProbeFailure("Direct pairing lost the displayed code or failed to remember the approved peer.")
         }
-        print("PASS local Pair, numeric code, approval and remembering on the direct endpoint through Bonjour waiting and NoAuth failure")
+        let pairedInstance = host.instance
+        host.useRoutes(wifi: false, cable: true, bluetooth: false)
+        host.start()
+        try await wait { wireless?.state == .cancelled }
+        guard LiveMacCableTransport.port != nil, let forget = button("Forget iPad", in: host.controls) else {
+            throw ProbeFailure("The remembered peer must retain USB setup and its Forget action.")
+        }
+        var revoked = false
+        host.onForget = { revoked = true }
+        forget.performClick(nil)
+        guard revoked, try store.read() == nil, LiveMacCableTransport.port == nil, host.instance != pairedInstance else {
+            throw ProbeFailure("Forgetting must close the setup route and retire its discovery identifier.")
+        }
+        pair.performClick(nil)
+        try await wait { LiveMacCableTransport.port != nil }
+        host.closeEnrollmentWindow()
+        guard LiveMacCableTransport.port == nil, button("Cancel", in: host.controls) == nil else {
+            throw ProbeFailure("Closing the pairing window must stop advertising the unpaired Mac.")
+        }
+        print("PASS dormant unpaired host, locally opened code comparison and approval, direct setup through Bonjour denial, USB-only route, forget and cancel cleanup")
     }
 
     static func field(_ id: String, in stack: NSStackView) -> NSTextField? {

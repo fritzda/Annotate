@@ -22,12 +22,16 @@ def main():
     if app_info.get("CFBundleExecutable") != "LivePencil":
         sys.exit("Select the signed LivePencil.app built for this iPad.")
     host_info = plistlib.loads((args.host / "Contents/Info.plist").read_bytes())
+    if not host_info.get("AnnotateDevelopmentInvitations"):
+        sys.exit("The local test bridge requires a Mac build with LIVE_DEVELOPMENT_INVITATIONS=1 and an iPad "
+                 "build with the ANNOTATE_DEVELOPMENT_INVITATIONS compilation condition. Launch the Mac with "
+                 "--development-invitations. Use Pair for normal sharing.")
     host_id = host_info["CFBundleIdentifier"]
     cache = Path.home() / "Library/Caches" if host_info.get("AnnotateDirectCableHost") else (
         Path.home() / "Library/Containers" / host_id / "Data/Library/Caches")
     invitation = cache / "AnnotateLive/invitation.json"
     if not invitation.is_file():
-        sys.exit("Choose a display and click Share with iPad in the Mac app.")
+        sys.exit("Launch the opted-in development Mac host with --development-invitations, then choose a display and click Share with iPad.")
     metadata = invitation.lstat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
         sys.exit("The invitation must be the Mac app’s private session file.")
@@ -58,7 +62,7 @@ def main():
         bundle = app_info["CFBundleIdentifier"]
         ctl(["copy", "to", *common, "--domain-type", "appDataContainer", "--domain-identifier", bundle,
              "--source", str(invitation), "--destination", "tmp/live-invitation.json"])
-        ctl(["process", "launch", *common, "--terminate-existing", bundle])
+        ctl(["process", "launch", *common, "--terminate-existing", bundle, "--development-invitations"])
         route = {"LIVEUSB1": "USB cable", "LIVEBLE1": "Bluetooth"}.get(envelope["invitation"].split("|", 1)[0], "Wi-Fi")
         print(f"Opened Annotate Live on the paired iPad with a {route} invitation.")
 

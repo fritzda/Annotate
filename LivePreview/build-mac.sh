@@ -15,6 +15,10 @@ case "${LIVE_MAC_PROFILE:-sandbox}" in
         ;;
     *) echo "Use LIVE_MAC_PROFILE=sandbox or direct-cable." >&2; exit 2 ;;
 esac
+if [ "${LIVE_DEVELOPMENT_INVITATIONS:-0}" = 1 ]; then
+    set -- "$@" -D ANNOTATE_DEVELOPMENT_INVITATIONS
+    /usr/libexec/PlistBuddy -c 'Add :AnnotateDevelopmentInvitations bool true' "$app/Contents/Info.plist"
+fi
 xcrun --sdk macosx swiftc -target arm64-apple-macosx14.0 -swift-version 6 -O -parse-as-library \
     "$@" -module-cache-path "$out/swift-modules" "$base"/Mac/*.swift "$base"/Shared/*.swift \
     "$tls/Device/Challenge.swift" "$tls/Device/FixtureTLS.swift" "$tls/FixtureIdentity.swift" \

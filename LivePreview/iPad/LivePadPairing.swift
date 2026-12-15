@@ -32,7 +32,6 @@ final class LivePadPairing {
     private var lastBluetoothProbe = ContinuousClock.now.advanced(by: .seconds(-10))
     private var bluetoothRetry: (run: UUID, after: ContinuousClock.Instant)?
     private var lastPoll = ContinuousClock.now.advanced(by: .seconds(-10))
-    private var prompted = Set<UUID>()
     private var browser: NWBrowser?
     private var timer: Task<Void, Never>?
     private var attempt: Task<Void, Never>?
@@ -194,23 +193,17 @@ final class LivePadPairing {
             work(route, .connect(false))
             return
         }
-        if peer == nil, picker == nil, presenter?.presentedViewController == nil,
-           let route = choices.first(where: { $0.beacon.request && !prompted.contains($0.beacon.instance) }) {
-            prompted.insert(route.beacon.instance)
-            work(route, .pair)
-            return
-        }
         if lastCableProbe.duration(to: .now) >= .seconds(2), let (id, candidate) = cableOffers.first {
             lastCableProbe = .now
             work(Route(endpoint: candidate.endpoint, cable: true,
-                       beacon: LivePairBeacon(instance: id, name: "USB Mac", request: false, record: nil)), .inspect)
+                       beacon: LivePairBeacon(instance: id, request: false, record: nil)), .inspect)
             return
         }
         let unknown = ContinuousClock.now.advanced(by: .seconds(-60))
         if lastBluetoothProbe.duration(to: .now) >= .seconds(3),
            let id = bluetoothIDs.min(by: { (bluetoothInfo[$0]?.1 ?? unknown) < (bluetoothInfo[$1]?.1 ?? unknown) }) {
             lastBluetoothProbe = .now
-            let beacon = LivePairBeacon(instance: id, name: "Bluetooth Mac", request: false, record: nil)
+            let beacon = LivePairBeacon(instance: id, request: false, record: nil)
             work(Route(endpoint: LiveCableIO.loopback(LiveBluetoothLane.pairing.localPort), cable: false,
                        beacon: beacon, bluetooth: true), .inspect)
         }
@@ -235,8 +228,11 @@ final class LivePadPairing {
             for route in visible {
                 let host = route.beacon
                 guard seen.insert(host.instance.uuidString + route.medium).inserted else { continue }
-                if let peer, host.tag != peer.discoveryTag(host.instance) { continue }
-                let label = host.name + " · " + route.medium
+                let remembered = peer ?? pending
+                let matches = remembered?.discoveryTag(host.instance) == host.tag
+                if !matches && (peer != nil || !host.request) { continue }
+                let name = matches ? (remembered?.name ?? LivePairBeacon.publicName) : LivePairBeacon.publicName
+                let label = name + " · " + route.medium
                 rows.append((label, { [weak self, weak list] in
                     list?.dismiss(animated: true) {
                         guard let self else { return }
@@ -328,12 +324,14 @@ final class LivePadPairing {
                 guard hello.beacon.instance == route.beacon.instance, operationID == id, idle() else { return }
                 if route.cable { cableInfo[hello.beacon.instance] = (hello.beacon, .now) }
                 if route.bluetooth { bluetoothInfo[hello.beacon.instance] = (hello.beacon, .now) }
-                if !hello.beacon.request { prompted.remove(hello.beacon.instance) }
                 switch operation {
                 case .inspect: try await LivePairWire.send(.inspect, on: socket)
                 case .pair:
-                    guard peer == nil else { return }
-                    try await LivePairProtocol.enrollPad(on: socket, name: UIDevice.current.name, enter: { name in
+                    guard peer == nil, hello.beacon.request else {
+                        status("On the Mac, click Pair an iPad to begin.")
+                        return
+                    }
+                    try await LivePairProtocol.enrollPad(on: socket, name: "iPad", enter: { name in
                         guard self.operationID == id else { return nil }
                         return await self.enterCode(for: name)
                     }, matched: { code in self.status("Confirm \(code) on your Mac.") },

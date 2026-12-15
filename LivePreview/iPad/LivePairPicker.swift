@@ -33,7 +33,7 @@ final class LivePairPicker: UITableViewController {
         if items.indices.contains(indexPath.row) {
             content.text = items[indexPath.row].0
         } else {
-            content.text = "Open Annotate Live on your Mac. Use Wi-Fi, Nearby Wi-Fi, or a USB data cable."
+            content.text = "On your Mac, click Pair an iPad. Then choose Annotate Mac here. Use Wi-Fi, Bluetooth, or a USB data cable."
             content.textProperties.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
             content.textProperties.color = .secondaryLabel
             cell.selectionStyle = .none
