@@ -1,5 +1,16 @@
+import CoreBluetooth
 import Network
 import UIKit
+
+struct LivePadRouteActivity {
+    let run: UUID
+    let route: LiveMediaRoute
+    let live: Bool
+}
+
+private enum PadDiscoveryMode: String, CaseIterable {
+    case automatic = "Automatic", cable = "USB only", wifi = "Wi-Fi only", bluetooth = "Bluetooth only"
+}
 
 @MainActor
 final class LivePadPairing {
@@ -8,11 +19,38 @@ final class LivePadPairing {
         let cable: Bool
         let beacon: LivePairBeacon
         var bluetooth = false
+        var lane: LiveSetupLane { bluetooth ? .bluetooth : cable ? .cable : .wifi }
         var medium: String { bluetooth ? "Bluetooth" : cable ? "USB" : "Wi-Fi" }
     }
     private enum Operation { case inspect, pair, connect(Bool) }
     private weak var presenter: UIViewController?
     private let idle: () -> Bool
+    private let session: () -> LivePadRouteActivity?
+    private var automaticRun: UUID?
+    private var manualRun: UUID?
+
+    func setAutomatic(_ enabled: Bool, run: UUID) {
+        automaticRun = enabled && manualRun != run ? run : nil
+    }
+    private var lastOfferedRun: UUID?
+    private var outstandingOffer: (run: UUID, deadline: ContinuousClock.Instant)?
+    private var failures = LiveRouteFailures()
+    private var setupRetry = [LiveSetupLane: ContinuousClock.Instant]()
+    private let discoveryPreference = "AnnotateLive.discoveryMode"
+    private var discoveryMode: PadDiscoveryMode {
+        UserDefaults.standard.string(forKey: discoveryPreference).flatMap(PadDiscoveryMode.init(rawValue:)) ?? .automatic
+    }
+    private var scansWiFi: Bool { discoveryMode == .wifi || discoveryMode == .automatic }
+    private var scansUSB: Bool { discoveryMode == .cable || discoveryMode == .automatic }
+    private var scansBluetooth: Bool {
+        if discoveryMode == .bluetooth { return true }
+        guard discoveryMode == .automatic else { return false }
+        if UserDefaults.standard.object(forKey: bluetoothPreference) != nil {
+            return UserDefaults.standard.bool(forKey: bluetoothPreference)
+        }
+        return CBManager.authorization == .allowedAlways
+    }
+
     private let receive: (UUID, ProbeInvitation) -> Void
     private let status: (String) -> Void
     private let revoked: () -> Void
@@ -30,7 +68,6 @@ final class LivePadPairing {
     private var bluetoothIDs = Set<UUID>()
     private var bluetoothInfo = [UUID: (LivePairBeacon, ContinuousClock.Instant)]()
     private var lastBluetoothProbe = ContinuousClock.now.advanced(by: .seconds(-10))
-    private var bluetoothRetry: (run: UUID, after: ContinuousClock.Instant)?
     private var lastPoll = ContinuousClock.now.advanced(by: .seconds(-10))
     private var prompted = Set<UUID>()
     private var browser: NWBrowser?
@@ -46,10 +83,12 @@ final class LivePadPairing {
     private var canUseStore = false
 
     init(presenter: UIViewController, idle: @escaping () -> Bool,
+         session: @escaping () -> LivePadRouteActivity? = { nil },
          status: @escaping (String) -> Void, revoked: @escaping () -> Void,
          receive: @escaping (UUID, ProbeInvitation) -> Void) {
         self.presenter = presenter
         self.idle = idle
+        self.session = session
         self.status = status
         self.receive = receive
         self.revoked = revoked
@@ -74,6 +113,16 @@ final class LivePadPairing {
     }
 
     private func discover() {
+        if scansWiFi && browser == nil { discoverWiFi() }
+        if scansBluetooth { discoverBluetooth() }
+        LivePadCableTransport.shared.onCandidate = { [weak self] candidate in
+            guard let self, candidate.lane == .pairing else { return }
+            self.cableOffers = [candidate.sessionID: candidate]
+            self.tick()
+        }
+    }
+
+    private func discoverWiFi() {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
         parameters.prohibitedInterfaceTypes = [.cellular]
@@ -98,12 +147,6 @@ final class LivePadPairing {
             }
         }
         next.start(queue: .main)
-        if UserDefaults.standard.bool(forKey: bluetoothPreference) { discoverBluetooth() }
-        LivePadCableTransport.shared.onCandidate = { [weak self] candidate in
-            guard let self, candidate.lane == .pairing else { return }
-            self.cableOffers = [candidate.sessionID: candidate]
-            self.tick()
-        }
     }
 
     private func discoverBluetooth() {
@@ -115,7 +158,10 @@ final class LivePadPairing {
         bluetooth.onLost = { [weak self] id in
             self?.bluetoothIDs.remove(id); self?.bluetoothInfo[id] = nil; self?.picker?.reload()
         }
-        bluetooth.onStatus = { [weak self] message in self?.status(message) }
+        bluetooth.onStatus = { [weak self] message in
+            guard let self, session()?.live != true else { return }
+            status(message)
+        }
         do { try bluetooth.discover() } catch { status(String(describing: error)) }
     }
 
@@ -136,6 +182,7 @@ final class LivePadPairing {
         cableInfo.removeAll()
         bluetoothIDs.removeAll(); bluetoothInfo.removeAll()
         queued = nil
+        outstandingOffer = nil
         peer = nil
         pending = nil
         canUseStore = false
@@ -151,14 +198,35 @@ final class LivePadPairing {
     }
 
     func stopped(run: String?) {
+        outstandingOffer = nil
+        automaticRun = nil
         if let run, UUID(uuidString: run) != nil { UserDefaults.standard.set(run, forKey: stopPreference) }
         queued = nil
         cancelAttempt()
     }
 
-    func bluetoothFailed(run: String?) {
+    func finishedOffer(run: String?) {
+        if run.flatMap(UUID.init(uuidString:)) == outstandingOffer?.run { outstandingOffer = nil }
+    }
+
+    func mediaFailed(_ invitation: ProbeInvitation, run: String?) {
+        finishedOffer(run: run)
         guard let run, let id = UUID(uuidString: run) else { return }
-        bluetoothRetry = (id, .now.advanced(by: .seconds(60)))
+        failures.record(LiveMediaRoute(invitation), run: id)
+    }
+
+    private var openAutomaticSession: LivePadRouteActivity? {
+        guard let current = session(), current.run == automaticRun else { return nil }
+        return current
+    }
+
+    private func canWork(_ operation: Operation) -> Bool {
+        if idle() { return true }
+        guard openAutomaticSession != nil else { return false }
+        switch operation {
+        case .inspect, .connect(false): return true
+        default: return false
+        }
     }
 
     private var routes: [Route] {
@@ -171,16 +239,16 @@ final class LivePadPairing {
             return Route(endpoint: LiveCableIO.loopback(LiveBluetoothLane.pairing.localPort), cable: false, beacon: beacon, bluetooth: true)
         }
         return (cabled + bluetooth + wireless).sorted {
-            if $0.cable != $1.cable { return $0.cable }
-            if $0.bluetooth != $1.bluetooth { return $0.bluetooth }
+            if $0.lane.priority != $1.lane.priority { return $0.lane.priority < $1.lane.priority }
             return $0.beacon.name.localizedCaseInsensitiveCompare($1.beacon.name) == .orderedAscending
         }
     }
 
     private func tick() {
-        guard canUseStore, idle(), UIApplication.shared.isProtectedDataAvailable else { return }
-        if browser == nil { discover() }
-        try? LivePadCableTransport.shared.startDiscovery()
+        let active = openAutomaticSession
+        guard canUseStore, idle() || active != nil, UIApplication.shared.isProtectedDataAvailable else { return }
+        if scansWiFi && browser == nil { discoverWiFi() }
+        if scansUSB { try? LivePadCableTransport.shared.startDiscovery() }
         guard operationID == nil else { return }
         let choices = routes
         if let (id, medium, op) = queued, let route = choices.first(where: { $0.beacon.instance == id && $0.medium == medium }) {
@@ -188,26 +256,34 @@ final class LivePadPairing {
             work(route, op)
             return
         }
-        if picker == nil, let peer = peer ?? pending, lastPoll.duration(to: .now) >= .seconds(3),
-           let route = choices.first(where: { $0.beacon.tag == peer.discoveryTag($0.beacon.instance) }) {
+        if let offer = outstandingOffer, offer.deadline <= .now { outstandingOffer = nil }
+        let blocked = failures.suppressed(for: active?.run ?? lastOfferedRun)
+        if picker == nil, outstandingOffer == nil, let peer = peer ?? pending, lastPoll.duration(to: .now) >= .seconds(3),
+           let route = choices.first(where: { route in
+               guard route.beacon.tag == peer.discoveryTag(route.beacon.instance),
+                     setupRetry[route.lane].map({ $0 <= .now }) ?? true,
+                     route.lane.paths.contains(where: { !blocked.contains($0) }) else { return false }
+               return active.map { !$0.live || route.lane.priority < $0.route.priority } ?? true
+           }) {
             lastPoll = .now
             work(route, .connect(false))
             return
         }
-        if peer == nil, picker == nil, presenter?.presentedViewController == nil,
+        if idle(), peer == nil, picker == nil, presenter?.presentedViewController == nil,
            let route = choices.first(where: { $0.beacon.request && !prompted.contains($0.beacon.instance) }) {
             prompted.insert(route.beacon.instance)
             work(route, .pair)
             return
         }
-        if lastCableProbe.duration(to: .now) >= .seconds(2), let (id, candidate) = cableOffers.first {
+        if scansUSB, active?.live != true || active?.route != .cable,
+           lastCableProbe.duration(to: .now) >= .seconds(2), let (id, candidate) = cableOffers.first {
             lastCableProbe = .now
             work(Route(endpoint: candidate.endpoint, cable: true,
                        beacon: LivePairBeacon(instance: id, name: "USB Mac", request: false, record: nil)), .inspect)
             return
         }
         let unknown = ContinuousClock.now.advanced(by: .seconds(-60))
-        if lastBluetoothProbe.duration(to: .now) >= .seconds(3),
+        if scansBluetooth, active?.live != true, lastBluetoothProbe.duration(to: .now) >= .seconds(3),
            let id = bluetoothIDs.min(by: { (bluetoothInfo[$0]?.1 ?? unknown) < (bluetoothInfo[$1]?.1 ?? unknown) }) {
             lastBluetoothProbe = .now
             let beacon = LivePairBeacon(instance: id, name: "Bluetooth Mac", request: false, record: nil)
@@ -247,16 +323,20 @@ final class LivePadPairing {
                     }
                 }))
             }
-            let scanning = UserDefaults.standard.bool(forKey: self.bluetoothPreference)
-            rows.append((scanning ? "Stop Bluetooth discovery" : "Find Macs over Bluetooth", { [weak self] in
-                guard let self else { return }
-                UserDefaults.standard.set(!scanning, forKey: self.bluetoothPreference)
-                if scanning {
-                    LivePadBluetoothTransport.shared.endDiscovery()
-                    self.bluetoothIDs.removeAll(); self.bluetoothInfo.removeAll()
-                } else { self.discoverBluetooth() }
-                self.picker?.reload()
-            }))
+            rows.append(("Discovery · " + discoveryMode.rawValue, { [weak self] in self?.chooseDiscovery() }))
+            let scanning = scansBluetooth
+            if discoveryMode == .automatic {
+                rows.append((scanning ? "Stop Bluetooth discovery" : "Find Macs over Bluetooth", { [weak self] in
+                    guard let self else { return }
+                    UserDefaults.standard.set(!scanning, forKey: self.bluetoothPreference)
+                    if scanning {
+                        LivePadBluetoothTransport.shared.endDiscovery()
+                        self.bluetoothIDs.removeAll()
+                        self.bluetoothInfo.removeAll()
+                    } else { self.discoverBluetooth() }
+                    self.picker?.reload()
+                }))
+            }
             if let peer = peer ?? pending {
                 rows.append(("Forget " + peer.name, { [weak self, weak list] in
                     list?.dismiss(animated: true) { self?.forget() }
@@ -266,6 +346,31 @@ final class LivePadPairing {
         }
         picker = list
         presenter.present(UINavigationController(rootViewController: list), animated: true)
+    }
+
+    private func chooseDiscovery() {
+        guard let picker else { return }
+        let alert = UIAlertController(title: "Connection discovery", message: nil, preferredStyle: .alert)
+        for choice in PadDiscoveryMode.allCases {
+            alert.addAction(UIAlertAction(title: choice.rawValue, style: .default) { [weak self] _ in
+                guard let self, idle() else { return }
+                cancelAttempt()
+                queued = nil
+                UserDefaults.standard.set(choice.rawValue, forKey: discoveryPreference)
+                if choice == .automatic || choice == .bluetooth { UserDefaults.standard.set(true, forKey: bluetoothPreference) }
+                if !scansWiFi { browser?.cancel(); browser = nil; wireless.removeAll() }
+                if !scansUSB { LivePadCableTransport.shared.stop(); cableOffers.removeAll(); cableInfo.removeAll() }
+                if !scansBluetooth {
+                    LivePadBluetoothTransport.shared.endDiscovery()
+                    bluetoothIDs.removeAll(); bluetoothInfo.removeAll()
+                }
+                discover()
+                tick()
+                self.picker?.reload()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        picker.present(alert, animated: true)
     }
 
     private func forget() {
@@ -307,6 +412,7 @@ final class LivePadPairing {
                 let seconds = if case .pair = operation { 95 } else { route.bluetooth ? 48 : 7 }
                 do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
                 guard let self, operationID == id else { return }
+                if case .connect = operation { self.setupRetry[route.lane] = .now.advanced(by: .seconds(15)) }
                 self.cancelAttempt()
                 if case .pair = operation { self.status("Pairing expired. Start again for a new code.") }
             }
@@ -325,7 +431,7 @@ final class LivePadPairing {
                 }
                 LiveCableIO.start(socket)
                 let hello = try await LivePairProtocol.greeting(on: socket)
-                guard hello.beacon.instance == route.beacon.instance, operationID == id, idle() else { return }
+                guard hello.beacon.instance == route.beacon.instance, operationID == id, canWork(operation) else { return }
                 if route.cable { cableInfo[hello.beacon.instance] = (hello.beacon, .now) }
                 if route.bluetooth { bluetoothInfo[hello.beacon.instance] = (hello.beacon, .now) }
                 if !hello.beacon.request { prompted.remove(hello.beacon.instance) }
@@ -350,21 +456,32 @@ final class LivePadPairing {
                 case .connect(let manual):
                     guard let peer = peer ?? pending else { return }
                     let blocked = UserDefaults.standard.string(forKey: stopPreference).flatMap(UUID.init(uuidString:))
+                    let active = openAutomaticSession
+                    let hint = LivePairRouteHint(lane: route.lane, session: active?.run, failedRun: failures.run,
+                                                 failed: manual ? [] : Array(failures.suppressed(for: active?.run ?? lastOfferedRun)))
                     let response = try await LivePairProtocol.request(on: socket, peer: peer, greeting: hello,
-                        request: LivePairRequest(askToShare: manual, stoppedRun: manual ? nil : blocked))
-                    guard operationID == id, (self.peer ?? pending) == peer, idle() else { return }
+                        request: LivePairRequest(askToShare: manual, stoppedRun: manual ? nil : blocked, routeHint: hint))
+                    guard operationID == id, (self.peer ?? pending) == peer, canWork(operation) else { return }
                     if self.peer == nil { try finishEnrollment(peer) }
+                    if response.unavailableLane == route.lane {
+                        setupRetry[route.lane] = .now.advanced(by: .seconds(20))
+                        if manual { status("This route is unavailable on the Mac.") }
+                        return
+                    }
                     if let run = response.runID, let text = response.invitation, manual || run != blocked {
                         let invitation = try ProbeInvitation.parse(text)
-                        if invitation.usesBluetooth, !manual, let retry = bluetoothRetry,
-                           retry.run == run, ContinuousClock.now < retry.after { return }
-                        bluetoothRetry = nil
+                        if !manual, failures.suppressed(for: run).contains(LiveMediaRoute(invitation)) { return }
+                        outstandingOffer = (run, .now.advanced(by: .seconds(60)))
+                        lastOfferedRun = run
+                        manualRun = manual ? run : nil
+                        setAutomatic(response.automatic == true, run: run)
                         if manual { UserDefaults.standard.removeObject(forKey: stopPreference) }
                         receive(run, invitation)
                     } else if manual { status("Choose a display and click Share on \(peer.name).") }
                 }
             } catch {
-                guard operationID == id, idle() else { return }
+                guard operationID == id, canWork(operation) else { return }
+                if case .connect = operation { setupRetry[route.lane] = .now.advanced(by: .seconds(15)) }
                 switch operation {
                 case .pair: status((error as? ProbeFailure)?.description ?? "Pairing ended. Choose Connect to try again.")
                 case .connect(true): status("Couldn’t reach the paired Mac.")

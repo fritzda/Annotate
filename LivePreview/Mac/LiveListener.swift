@@ -15,6 +15,8 @@ final class LiveListener {
     private var bluetoothLease: UUID?
     private var phase = Phase.idle
     var hasStopped: Bool { phase == .stopped }
+    var isPreparingOffer: Bool { phase == .starting }
+    var hasResumeTicket: Bool { phase == .paused || phase == .resumeHandshake }
     private var listenerReady = false
     private var registered = false
     private var credential: ProbeInvitation?
