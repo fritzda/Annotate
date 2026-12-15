@@ -110,9 +110,12 @@ final class NativeSlideShow {
         }
     }
 
-    func step(_ direction: SlideDirection, hostHandoff: Bool = false) throws {
+    func step(_ direction: SlideDirection, hostHandoff: Bool, stillFocused: () -> Bool) throws -> Bool {
         try verifyDocument(hostHandoff: hostHandoff)
+        // A Space or window may change while the player answers the document queries.
+        guard stillFocused() else { return false }
         _ = try Sender(pid: pid).send(Self.navigation(player, direction, pid: pid, document: document))
+        return true
     }
 
     static func navigation(_ player: Player, _ direction: SlideDirection, pid: pid_t,

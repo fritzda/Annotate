@@ -225,6 +225,10 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             } else if respond { report(status) }
         case .paused(let detail):
             if session.grant != nil || respond { pause(detail) }
+            else if detail != statusDetail {
+                statusDetail = detail
+                updateHelp()
+            }
         case .ended(let failure):
             disarm(failure.status, stage: failure.stage)
         }
@@ -274,11 +278,11 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             case .opening: "Opening slideshow · Cancel"
             case .waitingForAudience: "Bring the chosen slideshow forward · Cancel"
             case .unsupported: "No slideshow on this display · Retry…"
-            case .windowMoved: "Slideshow moved · Choose again…"
+            case .windowMoved: "Slideshow closed or moved · Choose again…"
             case .offscreen: "Switch to the slideshow’s Space · Retry…"
             case .activateWindow: "Bring the audience window forward · Retry…"
             case .afterConsent: "Return to the slideshow after permission · Retry…"
-            case .nativeInactive: "Resume slideshow playback · Retry…"
+            case .nativeInactive: "Restart the slideshow · Choose again…"
             case .nativeIdentity: "Choose the playing deck…"
             case .nativeQuery: "Check the presentation app · Retry…"
             case .accessibility: "Allow Accessibility · Retry slide control…"
@@ -287,10 +291,14 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             default: "Allow iPad Slide Control…"
             }
         }
-        let help = statusDetail.map { result.guidance + " " + $0 } ?? result.guidance
-        approvalButton.toolTip = help
-        approvalButton.setAccessibilityHelp(help)
+        updateHelp()
         let reply = SlideAccessReply(status: result, grant: session.grant)
         studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
+    }
+
+    private func updateHelp() {
+        let help = statusDetail.map { status.guidance + " " + $0 } ?? status.guidance
+        approvalButton.toolTip = help
+        approvalButton.setAccessibilityHelp(help)
     }
 }
