@@ -147,8 +147,15 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         input.onSnapshot = { [weak self] bytes, isPreview in
             guard let self, let epoch = activeDisplayEpoch, displayReady else { return }
             let scoped = LiveDisplayPacket.wrap(bytes, epoch: epoch)
-            if isPreview { link?.sendLatest(type: 2, data: scoped) }
-            else { link?.sendInkCommit(scoped) }
+            if isPreview {
+                link?.sendLatest(type: 2, data: scoped)
+            } else {
+                link?.sendInkCommit(scoped)
+                if let document = activeDisplayDocumentID, let revision = input.nativeRevision,
+                   drawings.native.remember(input.committedDrawing, document: document, revision: revision, size: surface.canvas.bounds.size) {
+                    studio?.feature(StudioEditHistory.self)?.sendRetainedRevisions()
+                }
+            }
         }
         input.onCommitted = { [weak self] count in
             guard let self, let report, report.record.strokeCount != count else { return }
@@ -516,10 +523,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         report.record.videoHeight = height
         if first {
             guard let descriptor = selection.active, let baseline = pendingBaseline else { return }
-            let freehand = baseline.strokes.filter { $0.shape == nil }
-            let native = drawings.drawing(for: descriptor.documentID, strokes: freehand, size: surface.canvas.bounds.size)
-            input.restore(native, strokes: freehand)
-            onVectorRestore?(baseline.strokes.filter { $0.shape != nil })
+            restoreDrawing(baseline, document: descriptor.documentID)
             pendingBaseline = nil
             displayReady = true
             report.record.strokeCount = baseline.strokes.count
@@ -531,6 +535,19 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             updateControls()
         }
         report.save(immediately: first)
+    }
+
+    var retainedNativeRevisions: [UUID] {
+        activeDisplayDocumentID.map { drawings.native.revisions(for: $0) } ?? []
+    }
+
+    func restoreDrawing(_ ink: LiveInk, document: UUID) {
+        let pencil = ink.strokes.filter { $0.shape == nil }
+        let native = drawings.drawing(for: document, strokes: pencil, size: surface.canvas.bounds.size, revision: ink.nativeRevision)
+        input.restore(native, strokes: pencil, nativeRevision: ink.nativeRevision)
+        onVectorRestore?(ink.strokes.filter { $0.shape != nil })
+        report?.record.strokeCount = ink.strokes.count
+        statusLabel.text = liveStatus
     }
 
     private func finish(state: String, message: String, reason: String) {

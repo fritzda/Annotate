@@ -5,6 +5,23 @@ struct LiveInkPoint: Codable, Equatable, Sendable {
     let y: Double
 }
 
+enum LiveHistoryAction: String, Codable {
+    case undo, redo, clear, clearAll
+}
+
+struct LiveHistoryStatus: Codable, Equatable {
+    let undoCount: Int
+    let redoCount: Int
+
+    func allows(_ action: LiveHistoryAction) -> Bool {
+        switch action {
+        case .undo: undoCount > 0
+        case .redo: redoCount > 0
+        case .clear, .clearAll: true
+        }
+    }
+}
+
 enum LiveInkShape: String, Codable, Sendable, CaseIterable {
     case polyline, rectangle, filledRectangle, ellipse, filledEllipse, line, arrow
 }
@@ -26,6 +43,8 @@ struct LiveInkStroke: Codable, Equatable, Sendable {
 
 struct LiveInk: Codable, Equatable, Sendable {
     let strokes: [LiveInkStroke]
+    /// Names the exact editable PencilKit layer on its originating iPad. Vectors keep this identity.
+    var nativeRevision: UUID? = nil
 
     static let maximumStrokes = 256
     static let maximumPoints = 24_000

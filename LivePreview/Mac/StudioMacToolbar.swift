@@ -46,7 +46,8 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
         position.toolTip = "Dock the annotation toolbar"
         position.target = self
         position.action = #selector(changePosition)
-        [mode,tool,color,NSTextField(labelWithString: "Width"),width,position].forEach(controls.addArrangedSubview)
+        let items: [NSView] = [mode, tool, color, NSTextField(labelWithString: "Width"), width]
+        (items + studio.historyControls + [position]).forEach(controls.addArrangedSubview)
         controls.edgeInsets = .init(top: 9, left: 12, bottom: 9, right: 12)
         controls.spacing = 8
         panel.contentView = controls
@@ -175,7 +176,7 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
                 } else { sendDraft(nil, epoch: epoch) }
             } else {
                 // Older iPads understand a fresh display baseline.
-                let next = LiveInk(strokes: current.strokes + [mark])
+                let next = LiveInk(strokes: current.strokes + [mark], nativeRevision: current.nativeRevision)
                 if (try? LiveDisplayInkUpdate.encode(next, isPreview: false)) != nil { studio.host.replaceActiveDrawing(next) }
             }
         } else {

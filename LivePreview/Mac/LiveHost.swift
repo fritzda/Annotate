@@ -85,6 +85,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var activeDisplayEpoch: UUID? { state == "live" ? documents.epoch : nil }
     var activeScreen: NSScreen? { documents.active?.grant.authorizedScreen() }
     var activeDrawing: LiveInk? { documents.active?.drawing }
+    var activeHistory: LiveInkHistory? { documents.active?.history }
     var activeOverlay: LiveMacInk? { documents.selection.flatMap { overlays[$0] } }
     private var listener: LiveListener?
     private var link: LiveLink?
@@ -288,8 +289,13 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func replaceActiveDrawing(_ drawing: LiveInk) {
         guard drawing.isValid, activeScreen != nil else { return }
-        stopMedia()
         documents.replaceActiveDrawing(drawing)
+        reannounceDrawing(drawing)
+    }
+
+    /// Older iPads obtain their new editable baseline through the original display handshake.
+    func reannounceDrawing(_ drawing: LiveInk) {
+        stopMedia()
         activeOverlay?.show(drawing)
         strokes = drawing.strokes.count
         documents.rotateEpoch()
@@ -304,15 +310,37 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func rejectMacStroke(_ id: UUID, epoch: UUID) {
-        guard let drawing = activeDrawing, macAdditions.reject(id, epoch: epoch) else { return }
-        storeMacDrawing(LiveInk(strokes: drawing.strokes.filter { $0.macID != id }))
+        guard macAdditions.reject(id, epoch: epoch), let history = activeHistory else { return }
+        history.discardMacStroke(id)
+        showCommittedDrawing(history.drawing)
     }
 
     private func storeMacDrawing(_ drawing: LiveInk) {
         documents.replaceActiveDrawing(drawing)
+        showCommittedDrawing(drawing)
+    }
+
+    private func showCommittedDrawing(_ drawing: LiveInk) {
         activeOverlay?.show(drawing)
         strokes = drawing.strokes.count
+        studio?.history.drawingChanged()
         writeReport(force: true)
+    }
+
+    /// Replay while the picture stream keeps running. The guest fences its edit stream until it installs this result.
+    func performHistory(_ action: LiveHistoryAction) -> LiveInk? {
+        guard activeDisplayEpoch != nil, activeScreen != nil, let history = activeHistory else { return nil }
+        switch action {
+        case .undo, .redo: _ = history.move(action)
+        case .clear: history.record(LiveInk(strokes: []))
+        case .clearAll:
+            documents.clearAuthorizedDrawings()
+            for descriptor in documents.catalog { overlays[descriptor.id]?.show(LiveInk(strokes: [])) }
+        }
+        macAdditions = MacInkAdditions()
+        activeOverlay?.showDraft(nil)
+        showCommittedDrawing(history.drawing)
+        return history.drawing
     }
 
     func clearAuthorizedDrawings(all: Bool) {
@@ -592,7 +620,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard type == 2, let packet = LiveDisplayPacket.unwrap(data) else {
                 finish("The iPad sent an invalid drawing update.", failed: true); return
             }
-            guard state == "live" || state == "changingRoute", documents.acceptsInk(epoch: packet.epoch) else { return }
+            guard state == "live" || state == "changingRoute", documents.acceptsInk(epoch: packet.epoch),
+                  studio?.history.waitingForReplay != true else { return }
             guard activeScreen != nil else {
                 displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
                 return
@@ -606,7 +635,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             updates += 1
             if !update.isPreview {
                 let changedCount = strokes != drawing.strokes.count
-                documents.replaceActiveDrawing(drawing)
+                if documents.replaceActiveDrawing(drawing) { studio?.history.drawingChanged() }
                 strokes = drawing.strokes.count
                 writeReport(force: changedCount)
             }
