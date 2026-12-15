@@ -14,7 +14,11 @@ final class LiveStudioPad: ObservableObject {
     private let scroll = UIScrollView()
     private let filesButton = UIButton(type: .system)
     private weak var panel: UIViewController?
-    var toolbarSettings: ((LiveStudioPad) -> AnyView)?
+    private let edgePreference = StudioPreference("toolbarEdge", default: LiveToolbarEdge.bottom)
+    private let grip = UIButton(type: .system)
+    private let dockPreview = UIView()
+    private var dockConstraints: [NSLayoutConstraint] = []
+    var toolbarEdge: LiveToolbarEdge { surface.toolbarEdge }
     private var toolButtons: [LiveStudioTool: UIButton] = [:]
     private var features: [any LiveStudioFeature] = []
     private(set) var tool: LiveStudioTool = .pen
@@ -327,24 +331,98 @@ final class LiveStudioPad: ObservableObject {
         scroll.accessibilityIdentifier = "studioToolbar"
         scroll.translatesAutoresizingMaskIntoConstraints = false
         parent.addSubview(scroll)
+        dockPreview.backgroundColor = .systemBlue
+        dockPreview.layer.cornerRadius = 2
+        dockPreview.isHidden = true
+        dockPreview.isUserInteractionEnabled = false
+        dockPreview.isAccessibilityElement = false
+        parent.addSubview(dockPreview)
         toolbar.spacing = 2
         toolbar.alignment = .center
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(toolbar)
-        let safe = parent.safeAreaLayoutGuide
-        let width = scroll.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: 12)
-        width.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            scroll.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-            scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -3),
-            scroll.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -12),
-            width, scroll.heightAnchor.constraint(equalToConstant: 48),
-            toolbar.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 6),
-            toolbar.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -6),
-            toolbar.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            toolbar.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            toolbar.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
-        ])
+        scroll.showsVerticalScrollIndicator = false
+        grip.accessibilityLabel = "Toolbar position"
+        grip.accessibilityHint = "Choose an edge or drag the handle to an edge of the canvas."
+        grip.accessibilityIdentifier = "studio.toolbarPosition"
+        grip.setImage(UIImage(systemName: "arrow.up.and.down.and.arrow.left.and.right"), for: .normal)
+        grip.showsMenuAsPrimaryAction = true
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(dragToolbar(_:)))
+        grip.addGestureRecognizer(drag)
+        scroll.panGestureRecognizer.require(toFail: drag)
+        addButton(grip)
+        layoutToolbar(at: edgePreference.value)
+    }
+
+    func setToolbarEdge(_ edge: LiveToolbarEdge) {
+        objectWillChange.send()
+        edgePreference.value = edge
+        layoutToolbar(at: edge)
+    }
+
+    @objc private func dragToolbar(_ gesture: UIPanGestureRecognizer) {
+        let edge = LiveToolbarEdge.nearest(to: gesture.location(in: surface), in: surface.bounds)
+        switch gesture.state {
+        case .began, .changed:
+            let area = surface.convert(surface.bounds, to: dockPreview.superview).insetBy(dx: 5, dy: 5)
+            switch edge {
+            case .left, .right:
+                dockPreview.frame = CGRect(x: edge == .left ? area.minX : area.maxX - 4, y: area.midY - 32, width: 4, height: 64)
+            case .top, .bottom:
+                dockPreview.frame = CGRect(x: area.midX - 32, y: edge == .top ? area.minY : area.maxY - 4, width: 64, height: 4)
+            }
+            dockPreview.isHidden = false
+        case .ended:
+            dockPreview.isHidden = true
+            setToolbarEdge(edge)
+            UISelectionFeedbackGenerator().selectionChanged()
+        default: dockPreview.isHidden = true
+        }
+    }
+
+    private func layoutToolbar(at edge: LiveToolbarEdge) {
+        surface.toolbarEdge = edge
+        grip.accessibilityValue = edge.title
+        grip.menu = UIMenu(title: "Toolbar position", children: LiveToolbarEdge.allCases.map { item in
+            UIAction(title: item.title, image: UIImage(systemName: item.symbol), state: item == edge ? .on : .off) { [weak self] _ in
+                self?.setToolbarEdge(item)
+            }
+        })
+        NSLayoutConstraint.deactivate(dockConstraints)
+        let horizontal = edge.horizontal
+        toolbar.axis = horizontal ? .horizontal : .vertical
+        feature(StudioInkPalettes.self)?.setToolbarAxis(toolbar.axis)
+        let content = scroll.contentLayoutGuide
+        let frame = scroll.frameLayoutGuide
+        let length = horizontal ? scroll.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: 12)
+                                : scroll.heightAnchor.constraint(equalTo: toolbar.heightAnchor, constant: 12)
+        length.priority = .defaultHigh
+        dockConstraints = [
+            length,
+            toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: horizontal ? 6 : 0),
+            toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: horizontal ? -6 : 0),
+            toolbar.topAnchor.constraint(equalTo: content.topAnchor, constant: horizontal ? 0 : 6),
+            toolbar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: horizontal ? 0 : -6)
+        ]
+        if horizontal {
+            dockConstraints += [
+                scroll.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
+                scroll.widthAnchor.constraint(lessThanOrEqualTo: surface.widthAnchor, constant: -12),
+                scroll.heightAnchor.constraint(equalToConstant: 48), toolbar.heightAnchor.constraint(equalTo: frame.heightAnchor),
+                edge == .top ? scroll.topAnchor.constraint(equalTo: surface.topAnchor, constant: 3)
+                             : scroll.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -3)
+            ]
+        } else {
+            dockConstraints += [
+                scroll.centerYAnchor.constraint(equalTo: surface.centerYAnchor),
+                scroll.heightAnchor.constraint(lessThanOrEqualTo: surface.heightAnchor, constant: -12),
+                scroll.widthAnchor.constraint(equalToConstant: 48), toolbar.widthAnchor.constraint(equalTo: frame.widthAnchor),
+                edge == .left ? scroll.leftAnchor.constraint(equalTo: surface.leftAnchor, constant: 3)
+                              : scroll.rightAnchor.constraint(equalTo: surface.rightAnchor, constant: -3)
+            ]
+        }
+        NSLayoutConstraint.activate(dockConstraints)
+        scroll.setContentOffset(.zero, animated: false)
     }
 
     private func rebuildToolbar() {
@@ -361,8 +439,12 @@ final class LiveStudioPad: ObservableObject {
             addButton(button)
         }
         for feature in features {
-            if let palettes = feature as? StudioInkPalettes { toolbar.addArrangedSubview(palettes.toolbarGroup()) }
-            else { for button in feature.toolbarButtons() { addButton(button) } }
+            if let palettes = feature as? StudioInkPalettes {
+                palettes.setToolbarAxis(toolbar.axis)
+                toolbar.addArrangedSubview(palettes.toolbarGroup())
+            } else {
+                for button in feature.toolbarButtons() { addButton(button) }
+            }
         }
         filesButton.setImage(UIImage(systemName: "folder"), for: .normal)
         filesButton.accessibilityIdentifier = "studio.files"

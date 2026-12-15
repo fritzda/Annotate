@@ -8,6 +8,12 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
     private let mode = NSButton(checkboxWithTitle: "Draw on Mac", target: nil, action: nil)
     private let tool = NSPopUpButton(frame: .zero, pullsDown: false)
     private let color = NSColorWell(frame: .zero)
+    private let controls = NSStackView()
+    private let position = NSPopUpButton(frame: .zero, pullsDown: false)
+    private static let edgeKey = "annotate.studio.macToolbarEdge"
+    private var edge = LiveToolbarEdge(rawValue: UserDefaults.standard.string(forKey: edgeKey) ?? "") ?? .top
+    private var dragCompletion: Task<Void, Never>?
+    private var placedFrame = CGRect.null
     private let width = NSSlider(value: 4, minValue: 1, maxValue: 32, target: nil, action: nil)
     private weak var surface: LiveMacInk?
     private var epoch: UUID?
@@ -35,11 +41,16 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
         color.setAccessibilityLabel("Mac ink color")
         width.setAccessibilityLabel("Mac line width")
         width.widthAnchor.constraint(equalToConstant: 78).isActive = true
-        let controls = NSStackView(views: [mode,tool,color,NSTextField(labelWithString: "Width"),width])
+        position.addItems(withTitles: LiveToolbarEdge.allCases.map(\.title))
+        position.setAccessibilityLabel("Toolbar position")
+        position.toolTip = "Dock the annotation toolbar"
+        position.target = self
+        position.action = #selector(changePosition)
+        [mode,tool,color,NSTextField(labelWithString: "Width"),width,position].forEach(controls.addArrangedSubview)
         controls.edgeInsets = .init(top: 9, left: 12, bottom: 9, right: 12)
         controls.spacing = 8
         panel.contentView = controls
-        panel.setContentSize(controls.fittingSize)
+        orientControls()
     }
 
     func menuItems() -> [NSMenuItem] {
@@ -49,18 +60,60 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
     }
     @objc private func show() {
         open = true
-        if let s = studio.host.activeScreen ?? NSScreen.main {
-            panel.setFrameTopLeftPoint(CGPoint(x: s.visibleFrame.minX + 20, y: s.visibleFrame.maxY - 20))
-        }
+        dockPanel()
         panel.orderFrontRegardless()
         displayChanged()
     }
     func windowWillClose(_ notification: Notification) {
+        dragCompletion?.cancel()
+        dragCompletion = nil
         open = false
         mode.state = .off
         displayChanged()
     }
     @objc private func changeMode() { displayChanged() }
+
+    @objc private func changePosition() {
+        guard let name = position.titleOfSelectedItem, let selected = LiveToolbarEdge.allCases.first(where: { $0.title == name }) else { return }
+        setEdge(selected)
+    }
+
+    private func setEdge(_ selected: LiveToolbarEdge) {
+        edge = selected
+        UserDefaults.standard.set(edge.rawValue, forKey: Self.edgeKey)
+        orientControls()
+        dockPanel()
+    }
+
+    private func orientControls() {
+        position.selectItem(withTitle: edge.title)
+        controls.orientation = edge.horizontal ? .horizontal : .vertical
+        controls.alignment = edge.horizontal ? .centerY : .centerX
+        controls.layoutSubtreeIfNeeded()
+        panel.setContentSize(controls.fittingSize)
+    }
+
+    private func dockPanel() {
+        guard open, dragCompletion == nil, let screen = studio.host.activeScreen ?? panel.screen ?? NSScreen.main else { return }
+        let origin = edge.panelOrigin(size: panel.frame.size, in: screen.visibleFrame)
+        placedFrame = CGRect(origin: origin, size: panel.frame.size)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard open, panel.frame != placedFrame, NSEvent.pressedMouseButtons & 1 != 0, dragCompletion == nil else { return }
+        dragCompletion = Task { [weak self] in
+            while NSEvent.pressedMouseButtons & 1 != 0 {
+                do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+            }
+            guard let self else { return }
+            dragCompletion = nil
+            guard let screen = studio.host.activeScreen ?? panel.screen else { return }
+            let box = screen.visibleFrame
+            let center = CGPoint(x: panel.frame.midX - box.minX, y: box.maxY - panel.frame.midY)
+            setEdge(.nearest(to: center, in: CGRect(origin: .zero, size: box.size)))
+        }
+    }
 
     func receive(_ command: LiveStudioCommand) -> Bool {
         switch command.kind {
@@ -76,6 +129,7 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
     }
 
     func displayChanged() {
+        dockPanel()
         surface?.setEditor(nil)
         points.removeAll()
         surface = nil

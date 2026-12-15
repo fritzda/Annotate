@@ -90,9 +90,17 @@ struct StudioSettingsPanel: View {
 
     private var toolbar: some View {
         StudioSettingsGroup(title: "Toolbar", symbol: "pencil.and.scribble") {
-            if let settings = studio.toolbarSettings {
-                settings(studio)
-            } else if let inks = studio.feature(StudioInkPalettes.self) {
+            LabeledContent("Position") {
+                Picker("Toolbar position", selection: Binding(get: { studio.toolbarEdge }, set: studio.setToolbarEdge)) {
+                    ForEach(LiveToolbarEdge.allCases, id: \.self) { edge in
+                        Label(edge.title, systemImage: edge.symbol).tag(edge)
+                    }
+                }
+                .labelsHidden().pickerStyle(.menu)
+                .accessibilityIdentifier("studio.settings.toolbarPosition")
+            }
+            if let inks = studio.feature(StudioInkPalettes.self) {
+                Divider()
                 StudioPaletteMenuRow(inks: inks).frame(minHeight: 44)
             }
         }
