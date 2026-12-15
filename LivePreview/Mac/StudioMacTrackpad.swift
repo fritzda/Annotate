@@ -218,13 +218,7 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         if Self.sandboxed { report(.directHost); return }
         guard let window = displayButton.window, window.attachedSheet == nil else { report(.off); return }
         let peer = studio.host.cursorPeerName ?? "this iPad"
-        let alert = NSAlert()
-        alert.messageText = "Allow \(peer) to control the cursor on \(screen.localizedName)?"
-        alert.informativeText = "The iPad can move the pointer, click, drag and scroll in apps on this display. You can stop cursor control from the Annotate Live menu bar icon."
-        let keepOff = alert.addButton(withTitle: "Keep Off")
-        let allow = alert.addButton(withTitle: "Allow on This Display")
-        keepOff.keyEquivalent = "\r"
-        allow.keyEquivalent = ""
+        let alert = Self.approvalSheet(peer: peer, display: screen.localizedName)
         requestEpoch = epoch
         requestSheet = alert
         report(.awaitingApproval)
@@ -238,6 +232,27 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
                 report(.declined)
             }
         }
+    }
+
+    static func approvalSheet(peer: String, display: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Allow iPad cursor control?"
+        alert.informativeText = "The iPad can move the pointer, click, drag, and scroll on this display. You can turn control off from the Annotate Live menu."
+        let scope = NSTextField(wrappingLabelWithString: "iPad: \(peer)\nDisplay: \(display)")
+        scope.setAccessibilityIdentifier("cursorApprovalScope")
+        scope.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        scope.maximumNumberOfLines = 0
+        // NSAlert reserves the accessory's frame when it lays out the button row.
+        let width: CGFloat = 300
+        scope.preferredMaxLayoutWidth = width
+        let measured = scope.cell!.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude))
+        scope.setFrameSize(CGSize(width: width, height: ceil(measured.height)))
+        alert.accessoryView = scope
+        let keepOff = alert.addButton(withTitle: "Keep Off")
+        let allow = alert.addButton(withTitle: "Allow on This Display")
+        keepOff.keyEquivalent = "\r"
+        allow.keyEquivalent = ""
+        return alert
     }
 
     private func dismissRequest() {
