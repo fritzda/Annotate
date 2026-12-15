@@ -1,7 +1,7 @@
 import UIKit
 
 @MainActor
-final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDelegate {
+final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
     unowned let studio: LiveStudioPad
     let tools: [LiveStudioTool] = [.cursor]
     private let always = StudioPreference("trackpad.always", default: false)
@@ -34,15 +34,22 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         recognizer.cancelsTouchesInView = true
         recognizer.delaysTouchesBegan = true
         recognizer.isEnabled = false
+        recognizer.delegate = self
         recognizer.eventHandler = { [weak self] in self?.send($0, at: $1, id: $2, dx: $3, dy: $4) }
         recognizer.tapHandler = { [weak self] in self?.tapped($0, at: $1) }
         board.addGestureRecognizer(recognizer)
-        studio.canvas.drawingGestureRecognizer.require(toFail: recognizer)
         hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         hover.addTarget(self, action: #selector(hovered))
         board.addGestureRecognizer(hover)
         pencil.delegate = self
         board.addInteraction(pencil)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // While drawing, this recognizer receives only fingers. A two-finger gesture
+        // can stay active for the entire Pencil stroke on the same display board.
+        gestureRecognizer === recognizer && !recognizer.cursor && other === studio.canvas.drawingGestureRecognizer
     }
 
     func receive(_ command: LiveStudioCommand) -> Bool {
@@ -100,7 +107,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         let cursor = studio.tool == .cursor
         if cursor {
             let message = studio.showsDesktop
-                ? (grant.map { "Cursor · " + $0.app } ?? accessGuidance)
+                ? (grant.map { "Cursor · " + $0.app + " · Select a drawing tool to annotate" } ?? accessGuidance)
                 : "Choose Live Mac Display to use the cursor"
             studio.controller.showCursorStatus(message)
         } else if wasCursor { studio.controller.showCursorStatus(nil) }
