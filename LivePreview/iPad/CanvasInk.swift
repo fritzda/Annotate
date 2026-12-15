@@ -61,7 +61,8 @@ enum CanvasInk {
                 return point(stroke.path.interpolatedLocation(at: param).applying(affine), in: size)
             }
             return LiveInkStroke(points: points, width: width(middle.size.width * scale, in: size),
-                                 color: color(stroke.ink.color, opacity: middle.opacity))
+                                 color: color(stroke.ink.color, opacity: middle.opacity),
+                                 nib: stroke.ink.inkType == .marker ? .marker : nil)
         }
     }
 }

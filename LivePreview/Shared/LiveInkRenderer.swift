@@ -8,7 +8,6 @@ enum LiveInkRenderer {
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: CGRect(origin: .zero, size: size))
-        context.setLineCap(.round)
         context.setLineJoin(.round)
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         for stroke in strokes {
@@ -22,14 +21,17 @@ enum LiveInkRenderer {
             context.setFillColor(color)
             context.setStrokeColor(color)
             context.setLineWidth(width)
+            context.setLineCap(stroke.nib == .marker ? .square : .round)
             switch stroke.shape ?? .polyline {
             case .rectangle: context.stroke(bounds)
             case .filledRectangle: context.fill(bounds)
             case .ellipse: context.strokeEllipse(in: bounds)
             case .filledEllipse: context.fillEllipse(in: bounds)
             case .polyline, .line, .arrow:
-                guard start != end || stroke.points.count > 2 else {
-                    context.fillEllipse(in: CGRect(x: start.x - width / 2, y: start.y - width / 2, width: width, height: width))
+                if start == end && stroke.points.allSatisfy({ $0 == first }) {
+                    let tip = CGRect(x: start.x - width / 2, y: start.y - width / 2, width: width, height: width)
+                    if stroke.nib == .marker { context.fill(tip) }
+                    else { context.fillEllipse(in: tip) }
                     continue
                 }
                 context.beginPath()

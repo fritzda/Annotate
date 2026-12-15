@@ -9,6 +9,8 @@ enum LiveInkShape: String, Codable, Sendable, CaseIterable {
     case polyline, rectangle, filledRectangle, ellipse, filledEllipse, line, arrow
 }
 
+enum LiveInkNib: String, Codable, Sendable { case marker }
+
 struct LiveInkStroke: Codable, Equatable, Sendable {
     let points: [LiveInkPoint]
     /// Diameter relative to the width of the selected display.
@@ -18,6 +20,8 @@ struct LiveInkStroke: Codable, Equatable, Sendable {
     var shape: LiveInkShape? = nil
     /// Preserved by the iPad when its next full drawing acknowledges a Mac addition.
     var macID: UUID? = nil
+    /// Older documents omit the nib and retain their original round strokes.
+    var nib: LiveInkNib? = nil
 }
 
 struct LiveInk: Codable, Equatable, Sendable {
@@ -41,6 +45,7 @@ struct LiveInk: Codable, Equatable, Sendable {
                   stroke.color.count == 4, stroke.color.allSatisfy({ (0...1).contains($0) }),
                   stroke.points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return false }
             if let shape = stroke.shape, shape != .polyline && stroke.points.count != 2 { return false }
+            if stroke.nib != nil, let shape = stroke.shape, shape != .polyline { return false }
         }
         return true
     }

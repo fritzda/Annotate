@@ -33,7 +33,7 @@ struct LivePadDrawings {
                               timeOffset: Double(index) / 120, size: CGSize(width: diameter, height: diameter),
                               opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
             }
-            return PKStroke(ink: PKInk(.pen, color: color),
+            return PKStroke(ink: PKInk(stroke.nib == .marker ? .marker : .pen, color: color),
                             path: PKStrokePath(controlPoints: points, creationDate: .now))
         }
         return PKDrawing(strokes: restored)

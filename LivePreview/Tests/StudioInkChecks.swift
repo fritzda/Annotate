@@ -40,6 +40,17 @@ private enum StudioInkChecks {
         precondition(!LiveInk(strokes: [invalid]).isValid)
         let old = Data(#"{"strokes":[{"points":[{"x":0.25,"y":0.5}],"color":[1,0,0,1],"width":0.01}]}"#.utf8)
         precondition(LiveInk.read(old)?.strokes.first?.shape == nil && LiveInk.read(old)?.strokes.count == 1)
+        // A pixel in the cap corner distinguishes a flat marker from a round pen, including a single tap.
+        for points in [#"[{"x":0.3,"y":0.5}]"#, #"[{"x":0.3,"y":0.5},{"x":0.7,"y":0.5}]"#] {
+            func cap(_ nib: String) -> [UInt8] {
+                let bytes = Data("{\"strokes\":[{\"points\":\(points),\"width\":0.2,\"color\":[1,0,0,0.5]\(nib)}]}".utf8)
+                return bitmap(LiveInk.read(bytes)!.strokes[0])
+            }
+            let marker = cap(#", "nib":"marker""#), pen = cap("")
+            let corner = 4 * (100 * 42 + 22) + 3
+            precondition(marker[corner] > 120 && pen[corner] < 4, "Marker and pen need different cap corners")
+            precondition((125...130).contains(marker[4 * (100 * 50 + 30) + 3]))
+        }
         print("PASS legacy ink, vector wire validation, filled and outline pixels, opacity, reverse drags and arrowheads")
     }
 }

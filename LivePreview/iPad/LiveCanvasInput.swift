@@ -165,7 +165,7 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
         guard force || now - lastPreview >= 1.0 / 20 else { return }
         lastPreview = now
         let stroke = LiveInkStroke(points: previewPoints, width: CanvasInk.width(tool.width, in: size),
-                                   color: CanvasInk.color(tool.color))
+                                   color: CanvasInk.color(tool.color), nib: tool.inkType == .marker ? .marker : nil)
         send(committed + [stroke], vectors: additionalStrokes?() ?? [], isPreview: true)
     }
 
@@ -196,7 +196,8 @@ final class LiveCanvasInput: NSObject, PKCanvasViewDelegate, UIGestureRecognizer
                 guard stroke.points.count > 2, let end = stroke.points.last else { return stroke }
                 var points = stride(from: 0, to: stroke.points.count - 1, by: 2).map { stroke.points[$0] }
                 points.append(end)
-                return LiveInkStroke(points: points, width: stroke.width, color: stroke.color)
+                return LiveInkStroke(points: points, width: stroke.width, color: stroke.color,
+                                     shape: stroke.shape, macID: stroke.macID, nib: stroke.nib)
             }
         }
     }
