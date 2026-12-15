@@ -55,8 +55,14 @@ final class LiveVideoView: UIView {
         presentNext()
     }
 
-    private func presentNext() {
-        guard active, !presenting, let frame = pending else { return }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        presentNext()
+    }
+
+    func presentNext() {
+        guard active, !presenting, window?.windowScene?.activationState == .foregroundActive,
+              let frame = pending else { return }
         pending = nil
         let width = frame.width
         let height = frame.height
@@ -86,11 +92,16 @@ final class LiveVideoView: UIView {
             let shown = drawable.presentedTime > 0
             Task { @MainActor [weak self] in
                 guard let self, active else { return }
-                presenting = false
                 if shown {
                     presentedFrame = frame
                     onPresented?(width, height, signature)
+                } else {
+                    // Core Animation may skip the first drawable while installing the layer.
+                    // A still desktop sends no more pictures. Retry locally with the newest one.
+                    pending = pending ?? frame
+                    try? await Task.sleep(for: .milliseconds(50))
                 }
+                presenting = false
                 presentNext()
             }
         }
