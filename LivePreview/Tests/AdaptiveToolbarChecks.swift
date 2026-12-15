@@ -34,8 +34,44 @@ enum AdaptiveToolbarChecks {
             }
         }
         checkToolAccess(controller)
+        checkNativePopoverAnchors(controller)
         checkLongPalette(defaults: defaults, key: paletteKey)
         print("PASS all edges and eight window lengths, fixed touch targets, grouped variants, mini toolbar, command and custom-palette access")
+    }
+
+    private static func checkNativePopoverAnchors(_ controller: LiveCanvasController) {
+        let studio = controller.studio!
+        studio.setToolbarEdge(.left)
+        let wide = CGSize(width: 610, height: 1366)
+        let compact = CGSize(width: 610, height: 420)
+        let minimal = CGSize(width: 610, height: 208)
+        let wideControls = measure(controller, size: wide)
+        let add = wideControls.first { $0.accessibilityIdentifier == "studio.addInkColor" }!
+        let swatch = wideControls.first { $0.accessibilityLabel == "Ink color 5" }!
+        let clear = wideControls.first { $0.accessibilityLabel == "Clear annotations" }!
+        let compactControls = measure(controller, size: compact)
+        let colors = compactControls.first { $0.accessibilityIdentifier == "studio.inkColors" }!
+        let more = compactControls.first { $0.accessibilityIdentifier == "studio.moreTools" }!
+        for source in [add, swatch] {
+            measure(controller, size: wide)
+            let picker = UIColorPickerViewController()
+            picker.modalPresentationStyle = .popover
+            let popover = picker.popoverPresentationController!
+            studio.toolbar.anchor(popover, to: source, fallback: colors)
+            precondition(popover.sourceView === source)
+            for (size, target) in [(compact, colors), (minimal, more), (compact, colors), (wide, source)] {
+                measure(controller, size: size)
+                precondition(popover.sourceView === target && target.isDescendant(of: studio.toolbar))
+            }
+        }
+        let sheet = UIAlertController(title: "Clear annotations?", message: nil, preferredStyle: .actionSheet)
+        // Catalyst can host an action sheet in its own window. Exercise its iPad popover presentation here.
+        let popover = sheet.popoverPresentationController ?? UIPopoverPresentationController(presentedViewController: sheet, presenting: controller)
+        studio.toolbar.anchor(popover, to: clear)
+        measure(controller, size: compact)
+        precondition(popover.sourceView === more)
+        measure(controller, size: wide)
+        precondition(popover.sourceView === clear)
     }
 
     @discardableResult private static func measure(_ controller: LiveCanvasController, size: CGSize) -> [UIButton] {
