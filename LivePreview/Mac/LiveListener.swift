@@ -6,6 +6,8 @@ import Security
 final class LiveListener {
     var onDiagnostic: ((String) -> Void)?
     private enum Phase { case idle, starting, offered, initialHandshake, connected, paused, resumeHandshake, remembered, stopped }
+    /// A normal share starts without an outstanding bearer ticket. A verified setup request issues the first one.
+    var requiresRememberedRequest = false
     var allowsRememberedReturn: (() -> Bool)?
     var resumeDuration: Duration = .seconds(60)
     private let listener: NWListener
@@ -22,6 +24,7 @@ final class LiveListener {
     private var attempt: UUID?
     private var link: LiveLink?
     private var resumeDeadline: ContinuousClock.Instant?
+    private var offerDeadline: ContinuousClock.Instant?
     private var expiryTask: Task<Void, Never>?
     private var onInvitation: ((ProbeInvitation) -> Void)?
     private var onReady: ((LiveLink) -> Void)?
@@ -130,6 +133,15 @@ final class LiveListener {
                 [weak self] message in self?.onDiagnostic?(message)
             }
         }
+        if requiresRememberedRequest {
+            phase = .remembered
+            expiryTask?.cancel()
+            expiryTask = nil
+            offerDeadline = nil
+            onInvitation = nil
+            onDiagnostic?("Waiting for the paired iPad")
+            return
+        }
         let invitation = nextInvitation(port: clientPort(port))
         credential = invitation
         phase = .offered
@@ -164,9 +176,11 @@ final class LiveListener {
 
     private func armOfferExpiry(after delay: Duration) {
         expiryTask?.cancel()
+        let deadline = ContinuousClock.now.advanced(by: delay)
+        offerDeadline = deadline
         expiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            guard let self else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, offerDeadline == deadline else { return }
             if phase == .starting { fail("The local listener did not start.") }
             else if phase == .offered || phase == .initialHandshake { expireTicket("The private invitation expired.") }
         }
@@ -176,6 +190,7 @@ final class LiveListener {
         guard allowsRememberedReturn?() == true else { fail(message); return }
         // Destroy the old bearer ticket while retaining only the Mac's locally approved grant.
         phase = .remembered
+        offerDeadline = nil
         attempt = nil
         credential = nil
         resumeDeadline = nil
@@ -214,14 +229,23 @@ final class LiveListener {
         return true
     }
 
+    private func offerIsOpen() -> Bool {
+        guard let offerDeadline else { return false }
+        if ContinuousClock.now < offerDeadline { return true }
+        expireTicket("The private invitation expired.")
+        return false
+    }
+
     private func accept(_ connection: NWConnection) {
         let resuming = phase == .paused
-        guard phase == .offered || (resuming && windowIsOpen()), let credential else {
+        guard (phase == .offered && offerIsOpen()) || (resuming && windowIsOpen()), let credential else {
             connection.cancel()
             return
         }
         phase = resuming ? .resumeHandshake : .initialHandshake
-        if !resuming { self.credential = nil }  // The first candidate consumes the cable invitation.
+        // Only proof consumes a paired offer. An unrelated connection cannot invalidate its original deadline.
+        let pairedOffer = !resuming && allowsRememberedReturn?() == true
+        if !resuming && !pairedOffer { self.credential = nil }
         let id = UUID()
         attempt = id
         let peer = ChallengePeer(role: .mac, connection: connection, token: credential.token) { [weak self] result in
@@ -232,6 +256,10 @@ final class LiveListener {
                 guard self.windowIsOpen() else { return }
                 self.phase = .paused
                 self.onDiagnostic?("Resume candidate did not authenticate")
+            } else if pairedOffer, self.allowsRememberedReturn?() == true {
+                guard self.offerIsOpen() else { return }
+                self.phase = .offered
+                self.onDiagnostic?("Waiting for the paired iPad to authenticate")
             } else { self.expireTicket(error.description) }
         }
         challenge = peer
@@ -243,7 +271,9 @@ final class LiveListener {
             self.onDiagnostic?(event.summary)
         }
         LiveLink.start(peer) { [weak self] link in
-            guard let self, self.attempt == id, !resuming || self.windowIsOpen() else { link.stop(); return }
+            guard let self, self.attempt == id, resuming ? self.windowIsOpen() : self.offerIsOpen(),
+                  !pairedOffer || self.allowsRememberedReturn?() == true else { link.stop(); return }
+            self.offerDeadline = nil
             self.attempt = nil
             self.challenge = nil
             self.expiryTask?.cancel()
@@ -272,6 +302,7 @@ final class LiveListener {
     func stop() {
         guard phase != .stopped else { return }
         phase = .stopped
+        offerDeadline = nil
         credential = nil
         attempt = nil
         resumeDeadline = nil

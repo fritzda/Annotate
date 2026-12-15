@@ -14,8 +14,54 @@ struct LivePairRecord: Codable, Equatable {
     }
 }
 
+enum LiveDevelopmentInvitations {
+    static var enabled: Bool {
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+        CommandLine.arguments.contains("--development-invitations")
+#else
+        false
+#endif
+    }
+}
+
+/// The chosen peer is captured with the display grant. Replacing or forgetting it retires the grant.
+struct LiveSharePeer {
+    private let record: LivePairRecord?
+
+    init?(_ record: LivePairRecord?, allowDevelopmentFiles: Bool = LiveDevelopmentInvitations.enabled) {
+        if let record {
+            guard record.secret.count == 32 else { return nil }
+        } else {
+#if ANNOTATE_DEVELOPMENT_INVITATIONS
+            guard allowDevelopmentFiles else { return nil }
+#else
+            return nil
+#endif
+        }
+        self.record = record
+    }
+
+    var isRemembered: Bool { record != nil }
+    func permits(_ current: LivePairRecord?) -> Bool { record == current }
+}
+
+struct LiveEnrollmentWindow {
+    private(set) var deadline: ContinuousClock.Instant?
+
+    mutating func open(at now: ContinuousClock.Instant = .now) {
+        deadline = now.advanced(by: .seconds(90))
+    }
+
+    mutating func close() { deadline = nil }
+
+    func isOpen(at now: ContinuousClock.Instant = .now) -> Bool {
+        deadline.map { now < $0 } ?? false
+    }
+}
+
 struct LivePairBeacon: Codable {
     static let service = "_annotatepair._tcp"
+    static let publicName = "Annotate Mac"
     let instance: UUID
     let name: String
     let request: Bool
@@ -30,18 +76,18 @@ struct LivePairBeacon: Codable {
 
     var txt: NWTXTRecord { NWTXTRecord(["name": name, "request": request ? "1" : "0", "tag": tag]) }
 
-    init(instance: UUID, name: String, request: Bool, record: LivePairRecord?) {
+    init(instance: UUID, request: Bool, record: LivePairRecord?) {
         self.instance = instance
-        self.name = Self.displayName(name)
+        self.name = Self.publicName
         self.request = request
         tag = record?.discoveryTag(instance) ?? ""
     }
 
     init?(result: NWBrowser.Result) {
         guard case .service(let id, _, _, _) = result.endpoint, let instance = UUID(uuidString: id),
-              case .bonjour(let txt) = result.metadata, let name = txt["name"] else { return nil }
+              case .bonjour(let txt) = result.metadata else { return nil }
         self.instance = instance
-        self.name = Self.displayName(name)
+        self.name = Self.publicName
         request = txt["request"] == "1"
         tag = txt["tag"] ?? ""
     }

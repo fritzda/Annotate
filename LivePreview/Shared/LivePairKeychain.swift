@@ -2,7 +2,13 @@ import CryptoKit
 import Foundation
 import Security
 
-struct LivePairKeychain {
+protocol LivePairStoring {
+    func read() throws -> LivePairRecord?
+    func add(_ peer: LivePairRecord) throws
+    func forget() throws
+}
+
+struct LivePairKeychain: LivePairStoring {
     let account: String
     init(account: String = "remembered-peer") { self.account = account }
 

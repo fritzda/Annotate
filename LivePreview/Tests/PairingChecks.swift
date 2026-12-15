@@ -18,12 +18,18 @@ private enum PairingChecks {
             return
         }
         let args = Array(CommandLine.arguments.dropFirst())
-        guard args.count == 1 || args.count == 2 && args[1] == "--full-minute" else {
-            throw ProbeFailure("Supply the TLS fixture configuration and optionally --full-minute.")
+        guard args.count == 1 || args.count == 2 && ["--full-minute", "--media-only"].contains(args[1]) else {
+            throw ProbeFailure("Supply the TLS configuration and optionally --full-minute or --media-only.")
         }
         let limit = Task { try await Task.sleep(for: .seconds(120)); exit(2) }
         defer { limit.cancel() }
         try primitives()
+        if args.last == "--media-only" {
+            let key = ProbeInvitation.randomBytes()
+            try await media(config: args[0], mac: LivePairRecord(name: "Test iPad", secret: key),
+                            pad: LivePairRecord(name: "Test Mac", secret: key), fullMinute: false)
+            return
+        }
         let mac = LivePairKeychain(account: "test-mac-" + UUID().uuidString)
         let pad = LivePairKeychain(account: "test-pad-" + UUID().uuidString)
         defer { try? mac.forget(); try? pad.forget() }
@@ -45,7 +51,7 @@ private enum PairingChecks {
         try mac.forget()
         try pad.forget()
         try require(try mac.read() == nil && pad.read() == nil, "Forget left a Keychain item behind")
-        let revokedBeacon = LivePairBeacon(instance: UUID(), name: "Test Mac", request: false, record: try mac.read())
+        let revokedBeacon = LivePairBeacon(instance: UUID(), request: false, record: try mac.read())
         let revoked = LivePairGreeting(beacon: revokedBeacon, challenge: ProbeInvitation.randomBytes())
         try require((try? LivePairSession.returning(second, greeting: revoked, nonce: ProbeInvitation.randomBytes())) == nil,
                     "Forgotten pairing could authenticate")
@@ -64,7 +70,7 @@ private enum PairingChecks {
         try require((try? mac.verify(commitment: mac.commitment, opening: mac.opening)) == nil, "Reflected role passed")
         let record = LivePairRecord(name: "peer", secret: ProbeInvitation.randomBytes())
         let instance = UUID()
-        let beacon = LivePairBeacon(instance: instance, name: "Mac", request: false, record: record)
+        let beacon = LivePairBeacon(instance: instance, request: false, record: record)
         let nonce = ProbeInvitation.randomBytes()
         let greeting = LivePairGreeting(beacon: beacon, challenge: ProbeInvitation.randomBytes())
         let old = try LivePairSession.returning(record, greeting: greeting, nonce: nonce)
@@ -89,7 +95,7 @@ private enum PairingChecks {
         parameters.requiredLocalEndpoint = LiveCableIO.loopback(.any)
         let listener = try NWListener(using: parameters)
         let instance = UUID()
-        let beacon = LivePairBeacon(instance: instance, name: "Pairing test", request: true, record: nil)
+        let beacon = LivePairBeacon(instance: instance, request: true, record: nil)
         if route == .bonjour {
             listener.service = NWListener.Service(name: instance.uuidString.lowercased(), type: LivePairBeacon.service,
                                                    domain: "local.", txtRecord: beacon.txt)
@@ -208,7 +214,7 @@ private enum PairingChecks {
     static func reconnect(mac: LivePairRecord, pad: LivePairRecord,
                           makeOffer: @escaping @MainActor () -> LivePairOffer) async throws -> LivePairOffer {
         var result: LivePairOffer?
-        let beacon = LivePairBeacon(instance: UUID(), name: "Test Mac", request: false, record: mac)
+        let beacon = LivePairBeacon(instance: UUID(), request: false, record: mac)
         let hello = LivePairGreeting(beacon: beacon, challenge: ProbeInvitation.randomBytes())
         let success = try await exchange(mac: { socket in
             try await LivePairWire.send(.hello, JSONEncoder().encode(hello), on: socket)
@@ -232,10 +238,22 @@ private enum PairingChecks {
         let run = UUID()
         listener.allowsRememberedReturn = { granted }
         if !fullMinute { listener.resumeDuration = .milliseconds(150) }
+        listener.requiresRememberedRequest = true
         var offered = false
+        var interrupted: ChallengePeer?
+        var canRetry = false
         var macLink: LiveLink?
         var failed: String?
-        listener.start(onInvitation: { _ in offered = true }, onReady: { macLink = $0 }, onError: { failed = $0 })
+        listener.onDiagnostic = { message in
+            if message == "Waiting for the paired iPad" { offered = true }
+            if message == "Received a connection; checking TLS", let first = interrupted {
+                interrupted = nil
+                first.cancel()
+            }
+            if message == "Waiting for the paired iPad to authenticate" { canRetry = true }
+        }
+        listener.start(onInvitation: { _ in failed = "A paired-only listener emitted an initial invitation." },
+                       onReady: { macLink = $0 }, onError: { failed = $0 })
         defer { listener.stop() }
         while !offered && failed == nil { try await Task.sleep(for: .milliseconds(5)) }
         let offer: @MainActor () -> LivePairOffer = {
@@ -251,6 +269,14 @@ private enum PairingChecks {
             guard reply.runID == run, let text = reply.invitation, text != previous else { throw LivePairWire.invalid }
             previous = text
             let invitation = try ProbeInvitation.parse(text)
+            if iteration == 0 {
+                // A legitimate paired client can drop its connection during TLS and retry before the original deadline.
+                let first = ChallengePeer.tablet(invitation, interface: .loopback) { _ in }
+                interrupted = first
+                LiveLink.start(first) { $0.stop() }
+                while !canRetry && failed == nil { try await Task.sleep(for: .milliseconds(5)) }
+                try require(canRetry && failed == nil, "An interrupted initial handshake consumed the paired offer")
+            }
             var padLink: LiveLink?
             let peer = ChallengePeer.tablet(invitation, interface: .loopback) { if case .failure(let error) = $0 { failed = error.description } }
             LiveLink.start(peer) { padLink = $0 }
