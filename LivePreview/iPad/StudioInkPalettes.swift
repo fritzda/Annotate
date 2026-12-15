@@ -188,10 +188,8 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         picker.delegate = self
         picker.modalPresentationStyle = .popover
         let original = slot.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? add
-        let anchor = studio.toolbar.anchor(for: original.window == nil && compact.window != nil ? compact : original)
-        if presenter === studio.controller, anchor.window != nil {
-            picker.popoverPresentationController?.sourceView = anchor
-            picker.popoverPresentationController?.sourceRect = anchor.bounds
+        if presenter === studio.controller, studio.toolbar.window != nil, let popover = picker.popoverPresentationController {
+            studio.toolbar.anchor(popover, to: original, fallback: compact)
         } else {
             picker.popoverPresentationController?.sourceView = presenter.view
             let bounds = presenter.view.bounds

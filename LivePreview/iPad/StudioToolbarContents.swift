@@ -14,6 +14,10 @@ final class StudioToolbarContents: UIStackView {
     private var history: [UIButton] = []
     private var commands: [UIButton] = []
     private weak var inks: StudioInkPalettes?
+    private weak var anchoredPopover: UIPopoverPresentationController?
+    private weak var anchoredController: UIViewController?
+    private weak var requestedSource: UIView?
+    private weak var compactSource: UIView?
 
     private static let families: [(name: String, tools: [LiveStudioTool])] = [
         ("Rectangles", [.rectangle, .filledRectangle]),
@@ -99,6 +103,29 @@ final class StudioToolbarContents: UIStackView {
         return more.superview === self ? more : self
     }
 
+    /// Native presentations outlive individual dock buttons when a multitasking window changes size.
+    func anchor(_ popover: UIPopoverPresentationController, to source: UIView, fallback: UIView? = nil) {
+        anchoredPopover = popover
+        anchoredController = popover.presentedViewController
+        requestedSource = source
+        compactSource = fallback
+        updatePopoverAnchor()
+    }
+
+    private func updatePopoverAnchor() {
+        // UIKit can replace the configured presentation controller when showing or adapting the popover.
+        guard let popover = anchoredController?.popoverPresentationController ?? anchoredPopover else { return }
+        let anchor: UIView
+        if let requestedSource, requestedSource.isDescendant(of: self) { anchor = requestedSource }
+        else if let compactSource, compactSource.isDescendant(of: self) { anchor = compactSource }
+        else { anchor = more.superview === self ? more : self }
+        if popover.sourceView !== anchor {
+            popover.sourceView = anchor
+            // UIKit tracks the button's frame even if it hasn't been laid out in its new slot yet.
+            popover.sourceRect = .null
+        }
+    }
+
     func fit() {
         guard let inks else { return }
         let edge = studio.toolbarEdge
@@ -117,6 +144,7 @@ final class StudioToolbarContents: UIStackView {
             visible = compact(slots: slots, inks: inks, settings: settings)
         }
         replaceToolbarItems(with: visible)
+        updatePopoverAnchor()
     }
 
     private func compact(slots: Int, inks: StudioInkPalettes, settings: [UIButton]) -> [UIView] {
