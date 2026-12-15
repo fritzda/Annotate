@@ -103,13 +103,15 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         link?.sendControl(bytes)
     }
 
-    func positionSettings(in toolbar: UIStackView?) {
+    func positionSettings(in toolbar: StudioToolbarContents?) {
         let destination = toolbar ?? statusBar
         guard settingsButton.superview !== destination else { return }
         (settingsButton.superview as? UIStackView)?.removeArrangedSubview(settingsButton)
         settingsButton.removeFromSuperview()
-        if let toolbar { toolbar.addArrangedSubview(settingsButton) }
-        else if let index = statusBar.arrangedSubviews.firstIndex(of: connectionButton) {
+        if let toolbar {
+            toolbar.addArrangedSubview(settingsButton)
+            toolbar.fit()
+        } else if let index = statusBar.arrangedSubviews.firstIndex(of: connectionButton) {
             statusBar.insertArrangedSubview(settingsButton, at: index)
         }
     }
