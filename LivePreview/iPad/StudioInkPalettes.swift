@@ -53,9 +53,8 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
-    private static func hex(_ value: UIColor) -> UInt32 {
-        CanvasInk.color(value).prefix(3).reduce(UInt32(0)) { ($0 << 8) | UInt32(($1 * 255).rounded()) }
-    }
+    var selectedSlot: Int { book.slot }
+    var swatches: [UIColor] { buttons.map(\.ink) }
     func swatch(_ index: Int) -> UIColor { Self.color(book.colors[index]) }
     func toolbarButtons() -> [UIButton] { buttons }
     func toolbarGroup() -> UIStackView { group }
@@ -81,26 +80,27 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         while buttons.count > colors.count { buttons.removeLast().removeFromSuperview() }
         while buttons.count < colors.count {
             let index = buttons.count
-            let control = InkSwatchButton(type: .custom)
-            control.accessibilityLabel = "Ink color \(index + 1)"
+            let control = makeSwatch(at: index)
             control.accessibilityHint = "Touch and hold for palette options."
-            control.addAction(UIAction { [weak self] _ in self?.select(index) }, for: .touchUpInside)
             control.menu = deferredMenu(for: index)
             StudioToolbarContents.sizeTarget(control, swatch: true)
             buttons.append(control)
         }
         for (index, control) in buttons.enumerated() {
-            control.ink = Self.color(colors[index])
-            control.isSelected = index == book.slot
-            control.accessibilityTraits = control.isSelected ? [.button, .selected] : .button
-            control.accessibilityValue = control.ink.accessibilityName
-            control.setNeedsDisplay()
+            control.display(color: Self.color(colors[index]), selected: index == book.slot)
         }
         chooser.accessibilityValue = book.name
         compact.ink = swatch(book.slot)
         compact.accessibilityValue = "\(compact.ink.accessibilityName), \(book.name)"
         compact.setNeedsDisplay()
         if changedCount { toolbarGroup(slots: requestedSlots) }
+    }
+    func makeSwatch(at index: Int) -> InkSwatchButton {
+        let control = InkSwatchButton(type: .custom)
+        control.accessibilityLabel = "Ink color \(index + 1)"
+        control.isPointerInteractionEnabled = true
+        control.addAction(UIAction { [weak self] _ in self?.select(index) }, for: .touchUpInside)
+        return control
     }
     private func apply() {
         preference.value = book
@@ -113,11 +113,11 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         apply()
     }
     func setSelectedColor(_ color: UIColor) {
-        book.replaceColor(at: book.slot, with: Self.hex(color))
+        book.replaceColor(at: book.slot, with: CanvasInk.rgb(color))
         apply()
     }
     private func rememberPickerColor(_ color: UIColor) {
-        let rgb = Self.hex(color), colors = book.colors
+        let rgb = CanvasInk.rgb(color), colors = book.colors
         guard colors[book.slot] != rgb else { return }
         if let index = colors.firstIndex(of: rgb) { book.slot = index }
         else { book.replaceColor(at: book.slot, with: rgb) }
@@ -185,17 +185,25 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
         return image.withRenderingMode(.alwaysOriginal)
     }
 
-    private func openColor(slot: Int?) {
+    func editLaserColor() {
+        studio.dismissPanel { [weak self] in
+            guard let self, let laser = studio.toolbar.button(for: .laser) else { return }
+            openColor(slot: book.slot, from: laser)
+        }
+    }
+
+    private func openColor(slot: Int?, from laser: UIView? = nil) {
         let presenter = studio.controller.presentedViewController ?? studio.controller
         guard editor == nil, !(presenter is UIAlertController) else { return }
         let picker = UIColorPickerViewController()
+        if laser != nil { picker.title = "Laser pointer color" }
         picker.selectedColor = slot.map(swatch) ?? studio.color
         picker.supportsAlpha = false
         picker.delegate = self
         picker.modalPresentationStyle = .popover
-        let original = slot.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? add
+        let original = laser ?? slot.flatMap { buttons.indices.contains($0) ? buttons[$0] : nil } ?? add
         if presenter === studio.controller, studio.toolbar.window != nil, let popover = picker.popoverPresentationController {
-            studio.toolbar.anchor(popover, to: original, fallback: compact)
+            studio.toolbar.anchor(popover, to: original, fallback: laser == nil ? compact : nil)
         } else {
             picker.popoverPresentationController?.sourceView = presenter.view
             let bounds = presenter.view.bounds
@@ -209,8 +217,8 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
     }
     func colorPickerViewController(_ viewController: UIColorPickerViewController, didSelect color: UIColor, continuously: Bool) {
         guard viewController === editor, editingPalette == book.identity, !continuously else { return }
-        if let index = editingSlot { book.slot = index; book.replaceColor(at: index, with: Self.hex(color)) }
-        else { book.add(Self.hex(color)); editingSlot = book.slot }
+        if let index = editingSlot { book.slot = index; book.replaceColor(at: index, with: CanvasInk.rgb(color)) }
+        else { book.add(CanvasInk.rgb(color)); editingSlot = book.slot }
         apply()
     }
     func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
@@ -244,8 +252,15 @@ final class StudioInkPalettes: NSObject, LiveStudioFeature, UIColorPickerViewCon
 }
 
 @MainActor
-private final class InkSwatchButton: UIButton {
+final class InkSwatchButton: UIButton {
     var ink = UIColor.clear
+    func display(color: UIColor, selected: Bool) {
+        ink = color
+        isSelected = selected
+        accessibilityTraits = selected ? [.button, .selected] : .button
+        accessibilityValue = color.accessibilityName
+        setNeedsDisplay()
+    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false

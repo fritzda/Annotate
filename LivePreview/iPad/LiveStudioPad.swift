@@ -467,17 +467,17 @@ final class StudioInkView: UIView {
 @MainActor
 final class StudioTouchView: UIView {
     var changed: ((UITouch.Phase, CGPoint, UITouch.TouchType) -> Void)?
-    var laserPoint: LiveInkPoint? {
+    var laserDot: LiveLaserDot? {
         didSet {
-            guard oldValue != laserPoint else { return }
-            for point in [oldValue, laserPoint].compactMap({ $0 }) {
+            guard oldValue != laserDot else { return }
+            for point in [oldValue?.point, laserDot?.point].compactMap({ $0 }) {
                 setNeedsDisplay(LiveInkRenderer.laserBounds(at: point, size: bounds.size).insetBy(dx: -1, dy: -1))
             }
         }
     }
     override func draw(_ rect: CGRect) {
-        guard let laserPoint, let context = UIGraphicsGetCurrentContext() else { return }
-        LiveInkRenderer.drawLaser(at: laserPoint, in: context, size: bounds.size)
+        guard let laserDot, let context = UIGraphicsGetCurrentContext() else { return }
+        LiveInkRenderer.drawLaser(laserDot, in: context, size: bounds.size)
     }
 
     private var primary: UITouch?

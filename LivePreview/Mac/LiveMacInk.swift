@@ -52,10 +52,10 @@ final class LiveMacInk {
         refresh()
     }
 
-    func showLaser(_ point: LiveInkPoint?) {
-        let wasVisible = ink.laserPoint != nil
-        ink.laserPoint = point
-        if wasVisible != (point != nil) { updateWindow() }
+    func showLaser(_ dot: LiveLaserDot?) {
+        let wasVisible = ink.laserDot != nil
+        ink.laserDot = dot
+        if wasVisible != (dot != nil) { updateWindow() }
     }
 
     func setVisible(_ value: Bool) {
@@ -73,7 +73,7 @@ final class LiveMacInk {
     private func updateWindow() {
         window.ignoresMouseEvents = !visible || ink.onEdit == nil
         let needsInk = visible && (!ink.snapshot.strokes.isEmpty || ink.onEdit != nil)
-        if !needsInk && ink.laserPoint == nil { window.orderOut(nil) }
+        if !needsInk && ink.laserDot == nil { window.orderOut(nil) }
         else if !window.isVisible { window.orderFrontRegardless() }
     }
 
@@ -83,7 +83,7 @@ final class LiveMacInk {
         committed = LiveInk(strokes: [])
         draft = nil
         localDraft = nil
-        ink.laserPoint = nil
+        ink.laserDot = nil
         refresh()
     }
 
@@ -109,10 +109,10 @@ final class LiveMacInk {
         }
         var snapshot = LiveInk(strokes: []) { didSet { needsDisplay = true } }
         var annotationsVisible = true
-        var laserPoint: LiveInkPoint? {
+        var laserDot: LiveLaserDot? {
             didSet {
-                guard laserPoint != oldValue else { return }
-                for point in [oldValue, laserPoint].compactMap({ $0 }) {
+                guard laserDot != oldValue else { return }
+                for point in [oldValue?.point, laserDot?.point].compactMap({ $0 }) {
                     setNeedsDisplay(LiveInkRenderer.laserBounds(at: point, size: bounds.size).insetBy(dx: -1, dy: -1))
                 }
             }
@@ -127,7 +127,7 @@ final class LiveMacInk {
             dirtyRect.fill(using: .copy)
             guard let graphics = NSGraphicsContext.current?.cgContext else { return }
             if annotationsVisible { LiveInkRenderer.draw(snapshot.strokes, in: graphics, size: bounds.size) }
-            if let laserPoint { LiveInkRenderer.drawLaser(at: laserPoint, in: graphics, size: bounds.size) }
+            if let laserDot { LiveInkRenderer.drawLaser(laserDot, in: graphics, size: bounds.size) }
         }
     }
 }
@@ -135,13 +135,13 @@ final class LiveMacInk {
 /// Only an explicit touch-down can light the dot. Late motion cannot re-arm a released or expired contact.
 @MainActor
 final class LiveLaserPointer {
-    private let show: (LiveInkPoint?) -> Void
+    private let show: (LiveLaserDot?) -> Void
     private var epoch: UUID?
     private var sequence: UInt64 = 0
     private var deadline: ContinuousClock.Instant?
     private var expiry: Task<Void, Never>?
 
-    init(show: @escaping (LiveInkPoint?) -> Void) { self.show = show }
+    init(show: @escaping (LiveLaserDot?) -> Void) { self.show = show }
 
     func bind(to epoch: UUID?) {
         guard self.epoch != epoch else { return }
@@ -157,7 +157,7 @@ final class LiveLaserPointer {
         if let deadline, now >= deadline { clear() }
         if update.phase == .end { clear(); return }
         guard update.phase == .begin || deadline != nil, let point = update.point else { return }
-        show(point)
+        show(LiveLaserDot(point: point, rgb: update.rgb ?? 0xFF1F29))
         deadline = now + .seconds(1)
         guard expiry == nil else { return }
         expiry = Task { [weak self] in

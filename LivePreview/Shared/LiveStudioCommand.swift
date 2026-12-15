@@ -5,11 +5,13 @@ struct LiveLaserUpdate: Codable, Sendable {
     let phase: Phase
     let sequence: UInt64
     var point: LiveInkPoint?
+    /// Older peers omit the color and display the original red pointer.
+    var rgb: UInt32?
 
     var isValid: Bool {
         guard sequence > 0 else { return false }
-        if phase == .end { return point == nil }
-        guard let point else { return false }
+        if phase == .end { return point == nil && rgb == nil }
+        guard let point, (rgb ?? 0) <= 0xFFFFFF else { return false }
         return (0...1).contains(point.x) && (0...1).contains(point.y)
     }
 }

@@ -6,7 +6,7 @@ final class StudioLaser: LiveStudioFeature {
     private unowned let studio: LiveStudioPad
     private let transmit: (Data, Bool) -> Void
     private var contactEpoch: UUID?
-    private var point: LiveInkPoint?
+    private var dot: LiveLaserDot? { didSet { studio.touchView.laserDot = dot } }
     private var sequence: UInt64 = 0
     private var updates: Task<Void, Never>?
 
@@ -24,6 +24,9 @@ final class StudioLaser: LiveStudioFeature {
     func refresh() {
         if !studio.ready || studio.tool != .laser || studio.replayingHistory || contactEpoch != studio.controller.activeDisplayEpoch {
             cancel()
+        } else if let dot {
+            let rgb = CanvasInk.rgb(studio.color)
+            if dot.rgb != rgb { self.dot = LiveLaserDot(point: dot.point, rgb: rgb) }
         }
     }
 
@@ -42,21 +45,21 @@ final class StudioLaser: LiveStudioFeature {
             return
         }
         let normalized = CanvasInk.point(CGPoint(x: location.x - bounds.minX, y: location.y - bounds.minY), in: bounds.size)
-        let beginning = point == nil
-        point = normalized
-        studio.touchView.laserPoint = normalized
+        let beginning = dot == nil
+        let sample = LiveLaserDot(point: normalized, rgb: dot?.rgb ?? CanvasInk.rgb(studio.color))
+        dot = sample
         if beginning {
             send(.begin)
             updates = Task { [weak self] in
-                var sent = normalized
+                var sent = sample
                 var lastSend = ContinuousClock.now
                 while true {
                     do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
-                    guard let self, let point, contactEpoch == epoch else { return }
+                    guard let self, let dot, contactEpoch == epoch else { return }
                     let now = ContinuousClock.now
-                    guard point != sent || now - lastSend >= .milliseconds(200) else { continue }
+                    guard dot != sent || now - lastSend >= .milliseconds(200) else { continue }
                     send(.move)
-                    sent = point
+                    sent = dot
                     lastSend = now
                 }
             }
@@ -71,16 +74,15 @@ final class StudioLaser: LiveStudioFeature {
     private func hide() {
         updates?.cancel()
         updates = nil
-        guard point != nil else { return }
-        point = nil
-        studio.touchView.laserPoint = nil
+        guard dot != nil else { return }
+        dot = nil
         send(.end)
     }
 
     private func send(_ phase: LiveLaserUpdate.Phase) {
         guard let contactEpoch, contactEpoch == studio.controller.activeDisplayEpoch else { return }
         sequence += 1
-        let update = LiveLaserUpdate(phase: phase, sequence: sequence, point: point)
+        let update = LiveLaserUpdate(phase: phase, sequence: sequence, point: dot?.point, rgb: dot?.rgb)
         let command = LiveStudioCommand(kind: "studio.laser", epoch: contactEpoch, laser: update)
         guard let bytes = try? JSONEncoder().encode(command) else { return }
         transmit(bytes, phase == .move)

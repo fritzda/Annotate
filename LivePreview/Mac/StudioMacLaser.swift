@@ -4,7 +4,7 @@ import AppKit
 final class StudioMacLaser: LiveStudioMacFeature {
     private unowned let studio: LiveStudioMac
     private weak var overlay: LiveMacInk?
-    private lazy var pointer = LiveLaserPointer { [weak self] point in self?.overlay?.showLaser(point) }
+    private lazy var pointer = LiveLaserPointer { [weak self] dot in self?.overlay?.showLaser(dot) }
 
     init(studio: LiveStudioMac) { self.studio = studio }
 
