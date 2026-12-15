@@ -16,7 +16,7 @@ private enum StudioInspectorChecks {
         checkStyles(studio)
         checkPreviewPixels()
         checkExportPixels(studio)
-        print("PASS gesture actions, touch types, VoiceOver, LTR/RTL width samples, four popover edges, per-tool settings, draft/commit wires and PNG pixels")
+        print("PASS gesture actions, touch types, VoiceOver, current-ink LTR/RTL width samples, black/white contrast, live width header and selection, four popover edges, per-tool settings, draft/commit wires and PNG pixels")
     }
 
     private static func checkToolbar(_ studio: LiveStudioPad, controller: LiveCanvasController) {
@@ -92,40 +92,69 @@ private enum StudioInspectorChecks {
     }
 
     private static func checkQuickWidths(_ studio: LiveStudioPad) {
+        let initialInk = studio.color
+        defer { studio.setInkColor(initialInk) }
         for tool in LiveStudioTool.allCases {
             let pane = StudioToolInspector(studio: studio, tool: tool) {}
-            precondition(pane.preferredSize.width <= 236 && pane.preferredSize.height <= 104)
+            precondition((236...244).contains(pane.preferredSize.width) && pane.preferredSize.height <= 136)
             guard tool.hasStrokeWidth else { continue }
             let widths = StudioMarkupStyles.widths(for: tool)
             precondition(Set(widths).count == 5 && widths.sorted() == widths)
-            for direction in [LayoutDirection.leftToRight, .rightToLeft] {
-                let counts = samplePixels(pane, widths: widths, direction: direction)
-                precondition(counts[0] > 0 && zip(counts, counts.dropFirst()).allSatisfy(<),
-                             "Each \(tool.title) preset needs a progressively thicker sample: \(counts)")
+            let shape = studio.shapes[tool]
+            let centerY = Int(pane.preferredSize.height) - 30 - (shape?.isRectangle == true || shape == .arrow ? 44 : 0)
+            for (ink, rgb): (UIColor, [Int]) in [(.red, [255, 0, 0]), (.black, [0, 0, 0]), (.white, [255, 255, 255])] {
+                studio.setInkColor(ink)
+                for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+                    let bitmap = quickBitmap(pane, direction: direction)
+                    precondition(bitmap.matches([36, 42, 43], x: 1, y: 1), "Quick pane must cover the host's light background")
+                    let counts = widths.indices.map { slot in
+                        let position = direction == .rightToLeft ? widths.count - 1 - slot : slot
+                        let x = 32 + 44 * position
+                        let rows = (centerY - 9...centerY + 9).filter { bitmap.matches(rgb, x: x, y: $0) }
+                        if slot == 0 || slot == 4, let first = rows.first, let last = rows.last, ink != .red {
+                            let rim = ink == .black ? [196, 204, 194] : [0, 0, 0]
+                            precondition([first - 1, last + 1].contains { bitmap.matches(rim, x: x, y: $0, tolerance: 25) },
+                                         "Black and white marks need a contrasting edge")
+                        }
+                        return rows.count
+                    }
+                    precondition(counts[0] > 0 && zip(counts, counts.dropFirst()).allSatisfy(<),
+                                 "Each \(tool.title) preset needs a progressively thicker sample of the selected ink: \(counts)")
+                }
             }
         }
+        checkWidthSelection(studio)
     }
 
-    private static func samplePixels(_ pane: StudioToolInspector, widths: [Double], direction: LayoutDirection) -> [Int] {
+    private static func quickBitmap(_ pane: StudioToolInspector, direction: LayoutDirection) -> Bitmap {
         let size = pane.preferredSize
         let renderer = ImageRenderer(content: pane.frame(width: size.width, height: size.height)
             .background(.white).environment(\.colorScheme, .light).environment(\.layoutDirection, direction))
         renderer.scale = 1
-        let image = renderer.cgImage!
-        let bitmap = Bitmap(image)
-        return widths.indices.map { slot in
-            let position = direction == .rightToLeft ? widths.count - 1 - slot : slot
-            let centerX = 30 + 44 * position
-            let centerY = image.height / 2 - (size.height > 60 ? 22 : 0)
-            var count = 0
-            for y in (centerY - 12)..<(centerY + 12) {
-                for x in (centerX - 12)..<(centerX + 12) {
-                    let p = 4 * (y * image.width + x)
-                    if max(bitmap.data[p], bitmap.data[p + 1], bitmap.data[p + 2]) < 120 { count += 1 }
+        return Bitmap(renderer.cgImage!)
+    }
+
+    private static func checkWidthSelection(_ studio: LiveStudioPad) {
+        let styles = studio.feature(StudioMarkupStyles.self)!
+        let initial = styles.values(.pen).width
+        defer { styles.change(.pen, \.width, to: initial) }
+        let pane = StudioToolInspector(studio: studio, tool: .pen) {}
+        let widths = StudioMarkupStyles.widths(for: .pen)
+        var headers = [[UInt8]]()
+        for choice in [0, 4] {
+            styles.change(.pen, \.width, to: widths[choice])
+            let bitmap = quickBitmap(pane, direction: .leftToRight)
+            let top = Int(pane.preferredSize.height) - 52
+            headers.append(Array(bitmap.data.prefix(top * bitmap.width * 4)))
+            for slot in widths.indices {
+                let x = 32 + slot * 44
+                let hasLime = (top..<(top + 44)).contains { y in
+                    bitmap.matches([217, 237, 143], x: x, y: y, tolerance: 15)
                 }
+                precondition(hasLime == (slot == choice), "The lime rim must follow the selected width")
             }
-            return count
         }
+        precondition(headers[0] != headers[1], "The quick header must display the current width")
     }
 
     private static func checkPopoverArrows() {
@@ -238,6 +267,11 @@ private enum StudioInspectorChecks {
         func redInk(x: Int, y: Int) -> Int {
             let offset = (y * width + x) * 4
             return Int(data[offset]) - max(Int(data[offset + 1]), Int(data[offset + 2]))
+        }
+
+        func matches(_ rgb: [Int], x: Int, y: Int, tolerance: Int = 10) -> Bool {
+            let offset = (y * width + x) * 4
+            return (0..<3).allSatisfy { abs(Int(data[offset + $0]) - rgb[$0]) <= tolerance }
         }
     }
 
