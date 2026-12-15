@@ -85,35 +85,61 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         pencil.isEnabled = cursor && enabled && pencilSecondary.value
     }
 
+    enum Option: CaseIterable {
+        case secondaryClick, smartZoom, rotation, pencilClick
+
+        var title: String {
+            switch self {
+            case .secondaryClick: "Secondary click"
+            case .smartZoom: "Smart Zoom"
+            case .rotation: "Rotate in Preview"
+            case .pencilClick: "Pencil secondary click"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .secondaryClick: "Tap with two fingers."
+            case .smartZoom: "Double-tap with two fingers to change the app’s zoom."
+            case .rotation: "Turn two fingers to rotate a quarter turn."
+            case .pencilClick: "Double-tap a compatible Apple Pencil at the last cursor position."
+            }
+        }
+    }
+
+    var controlledApp: String? { grant?.app }
+    var gesturesWhileDrawing: Bool {
+        get { always.value }
+        set {
+            invalidateTouches()
+            always.value = newValue
+            studio.refresh()
+        }
+    }
+
+    private func preference(for option: Option) -> StudioPreference<Bool> {
+        switch option {
+        case .secondaryClick: secondary
+        case .smartZoom: smart
+        case .rotation: rotate
+        case .pencilClick: pencilSecondary
+        }
+    }
+
+    subscript(option: Option) -> Bool {
+        get { preference(for: option).value }
+        set {
+            invalidateTouches()
+            preference(for: option).value = newValue
+            studio.refresh()
+        }
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .settings else { return [] }
-        let status = UIAction(title: grant.map { "Controlling " + $0.app } ?? "Mac control is off", attributes: .disabled) { _ in }
-        status.subtitle = "Use the Mac status menu to allow this display or its frontmost window."
-        let mode = UIMenu(title: "Gestures", options: .displayInline, children: [
-            option("Cursor Only", subtitle: "Use gestures with the Mac cursor tool.", on: !always.value) { self.always.value = false },
-            option("Always On", subtitle: "Also use multi-finger gestures while drawing.", on: always.value) { self.always.value = true }
-        ])
-        let gestures = UIMenu(title: "Gestures", options: .displayInline, children: [
-            toggle("Two-finger secondary click", "Tap once with two fingers.", secondary),
-            toggle("Smart Zoom", "Double-tap with two fingers to toggle one app zoom step.", smart),
-            toggle("Rotate in Preview", "Twist two fingers to rotate a quarter turn.", rotate),
-            toggle("Pencil double-tap secondary click", "Use the most recent cursor position with a compatible Pencil.", pencilSecondary)
-        ])
-        return [UIMenu(title: "Trackpad gestures", image: UIImage(systemName: "hand.draw"), children: [status, mode, gestures])]
-    }
-
-    private func toggle(_ title: String, _ subtitle: String, _ pref: StudioPreference<Bool>) -> UIAction {
-        option(title, subtitle: subtitle, on: pref.value) { pref.value.toggle() }
-    }
-
-    private func option(_ title: String, subtitle: String, on: Bool, change: @escaping @MainActor () -> Void) -> UIAction {
-        let action = UIAction(title: title, state: on ? .on : .off) { [weak self] _ in
-            self?.invalidateTouches()
-            change()
-            self?.studio.refresh()
-        }
-        action.subtitle = subtitle
-        return action
+        return [UIAction(title: "Trackpad gestures", image: UIImage(systemName: "hand.draw")) { [weak self] _ in
+            self?.studio.showSettings(.gestures)
+        }]
     }
 
     private func invalidateTouches() {

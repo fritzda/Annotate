@@ -13,17 +13,22 @@ final class StudioDrawingLibrary: LiveStudioFeature {
         return LibraryDisplayTarget(display: display, epoch: epoch)
     }
 
+    func open(saving: Bool) {
+        guard let studio else { return }
+        let target = active
+        studio.dismissPanel { [weak self] in
+            guard let self, let studio = self.studio else { return }
+            studio.present(DrawingLibrarySheet(mode: saving ? .save : .restore, feature: self, target: target))
+        }
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .share else { return [] }
-        let entries: [(String, String, DrawingLibrarySheet.Mode)] = [
-            ("Save Drawing…", "square.and.arrow.down", .save), ("Restore Drawing…", "folder", .restore)
-        ]
-        return entries.map { title, symbol, mode in
-            UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
-                guard let self else { return }
-                studio?.present(DrawingLibrarySheet(mode: mode, feature: self, target: active))
-            }
-        }
+        return [UIAction(title: "Save Drawing…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
+            self?.open(saving: true)
+        }, UIAction(title: "Restore Drawing…", image: UIImage(systemName: "folder")) { [weak self] _ in
+            self?.open(saving: false)
+        }]
     }
 
     fileprivate func snapshot(on target: LibraryDisplayTarget) throws -> LibraryDrawing {

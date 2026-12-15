@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 @MainActor
@@ -15,35 +14,24 @@ final class StudioCanvasColor: LiveStudioFeature {
         }
         studio.canvasOpacity = max(0, min(1, opacity.value))
     }
+    func setColor(_ newColor: UIColor) {
+        let rgb = CanvasInk.color(newColor)
+        color.value = Array(rgb.prefix(3))
+        studio.canvasColor = UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+        studio.refresh()
+    }
+
+    func setOpacity(_ value: Double) {
+        let value = max(0, min(1, value))
+        opacity.value = value
+        studio.canvasOpacity = value
+        studio.refresh()
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .settings || section == .canvas else { return [] }
         return [UIAction(title: "Canvas color and opacity", image: UIImage(systemName: "paintpalette")) { [weak self] _ in
-            guard let self else { return }
-            studio.present(CanvasColorEditor(color: Color(uiColor: studio.canvasColor), opacity: studio.canvasOpacity,
-                updateColor: { [weak self] value in
-                    guard let self else { return }
-                    let components = CanvasInk.color(UIColor(value))
-                    color.value = Array(components.prefix(3))
-                    studio.canvasColor = UIColor(red: components[0], green: components[1], blue: components[2], alpha: 1)
-                }, updateOpacity: { [weak self] value in
-                    self?.opacity.value = value
-                    self?.studio.canvasOpacity = value
-                }))
+            self?.studio.showSettings()
         }]
-    }
-}
-
-private struct CanvasColorEditor: View {
-    @State var color: Color
-    let opacity: Double
-    let updateColor: (Color) -> Void
-    let updateOpacity: (Double) -> Void
-    var body: some View {
-        StudioControlSheet("Canvas appearance") {
-            ColorPicker("Paper color", selection: $color, supportsOpacity: false)
-                .onChange(of: color) { _, value in updateColor(value) }
-            StudioValueSlider("Opacity", value: opacity, in: 0...1, step: 0.01,
-                              format: { $0.formatted(.percent.precision(.fractionLength(0))) }, change: updateOpacity)
-        }
     }
 }

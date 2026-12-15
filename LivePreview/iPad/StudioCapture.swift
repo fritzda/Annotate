@@ -17,11 +17,19 @@ final class StudioCapture: NSObject, LiveStudioFeature, UIDocumentPickerDelegate
                      image: UIImage(systemName: desktop ? "display" : "square.fill"),
                      attributes: studio.ready ? [] : [.disabled]) { [weak self] _ in
                 guard let self else { return }
-                export(desktop: desktop && studio.showsDesktop)
+                requestExport(includeDesktop: desktop)
             }
         }
         return [UIMenu(title: "Save screenshot…", image: UIImage(systemName: "camera"), children: choices)]
     }
+    func requestExport(includeDesktop: Bool) {
+        guard studio.ready, let epoch = studio.controller.activeDisplayEpoch else { return }
+        studio.dismissPanel { [weak self] in
+            guard let self, studio.ready, studio.controller.activeDisplayEpoch == epoch else { return }
+            export(desktop: includeDesktop && studio.showsDesktop)
+        }
+    }
+
     private func export(desktop: Bool) {
         guard studio.ready, studio.controller.presentedViewController == nil else { return }
         let board = studio.canvas.bounds

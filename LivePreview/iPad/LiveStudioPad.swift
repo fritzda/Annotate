@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class LiveStudioPad {
+final class LiveStudioPad: ObservableObject {
     unowned let controller: LiveCanvasController
     let surface: LiveCanvasSurface
     let input: LiveCanvasInput
@@ -12,7 +12,9 @@ final class LiveStudioPad {
     private let paperTint = UIView()
     let toolbar = UIStackView()
     private let scroll = UIScrollView()
-    private let menuButton = UIButton(type: .system)
+    private let filesButton = UIButton(type: .system)
+    private weak var panel: UIViewController?
+    var toolbarSettings: ((LiveStudioPad) -> AnyView)?
     private var toolButtons: [LiveStudioTool: UIButton] = [:]
     private var features: [any LiveStudioFeature] = []
     private(set) var tool: LiveStudioTool = .pen
@@ -65,7 +67,6 @@ final class LiveStudioPad {
         touchView.changed = { [weak self] phase, location, type in
             self?.trackShape(phase: phase, location: location, type: type)
         }
-        controller.additionalDrawingOptions = { [weak self] in self?.menuGroups() ?? [] }
         controller.onVectorRestore = { [weak self] in self?.restoreVectors($0) }
         input.additionalStrokes = { [weak self] in self?.vectors ?? [] }
         controller.onAdditionalControl = { [weak self] data in
@@ -193,6 +194,7 @@ final class LiveStudioPad {
             send("macInkReady")
             announcedMacInkEpoch = epoch
         }
+        controller.positionSettings(in: ready ? toolbar : nil)
         scroll.isHidden = !ready
         surface.toolbarInset = ready ? 54 : 0
         applyVisibility()
@@ -203,14 +205,61 @@ final class LiveStudioPad {
             button.accessibilityTraits = item == tool ? [.button, .selected] : .button
         }
         for feature in features { feature.refresh() }
-        controller.refreshDrawingOptions()
+        objectWillChange.send()
     }
 
     func present<V: View>(_ view: V) {
-        let sheet = UIHostingController(rootView: view)
-        sheet.modalPresentationStyle = .pageSheet
-        sheet.preferredContentSize = CGSize(width: 510, height: 480)
-        controller.present(sheet, animated: true)
+        dismissPanel { [weak self] in
+            guard let self, controller.presentedViewController == nil else { return }
+            let sheet = UIHostingController(rootView: view)
+            sheet.modalPresentationStyle = .pageSheet
+            sheet.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
+            sheet.preferredContentSize = CGSize(width: 510, height: 480)
+            controller.present(sheet, animated: true)
+        }
+    }
+
+    func showSettings(_ tab: StudioSettingsTab = .general, from source: UIView? = nil) {
+        let content = StudioSettingsPanel(studio: self, tab: tab)
+        showPanel(content, from: source ?? controller.settingsButton, size: CGSize(width: 668, height: 530))
+    }
+
+    func showToolInspector(_ item: LiveStudioTool) {
+        guard let button = toolButtons[item] else { return }
+        if tool != item { select(item) }
+        controller.dismissNativePicker()
+        let content = StudioToolInspector(studio: self, tool: item)
+        let height: CGFloat = switch item {
+        case .cursor: 490
+        case .eraser: 200
+        case .filledRectangle, .filledEllipse: 316
+        default: 420
+        }
+        showPanel(content, from: button, size: CGSize(width: 360, height: height))
+    }
+
+    private func showPanel<V: View>(_ content: V, from source: UIView, size: CGSize) {
+        guard source.window != nil, controller.presentedViewController == nil else { return }
+        let host = StudioPanelHost(rootView: content)
+        host.modalPresentationStyle = .popover
+        host.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
+        // The popover constrains this ideal size to the current window as Split View or Stage Manager resizes.
+        host.preferredContentSize = size
+        if let popover = host.popoverPresentationController {
+            popover.sourceView = source
+            popover.sourceRect = source.bounds
+            popover.delegate = host
+        }
+        panel = host
+        controller.present(host, animated: true)
+    }
+
+    func dismissPanel(then perform: @escaping @MainActor () -> Void) {
+        if let panel, controller.presentedViewController === panel {
+            panel.dismiss(animated: true, completion: perform)
+        } else if controller.presentedViewController == nil {
+            perform()
+        }
     }
 
     private func applyVisibility() {
@@ -269,13 +318,6 @@ final class LiveStudioPad {
         }
     }
 
-    private func menuGroups() -> [UIMenuElement] {
-        StudioMenuSection.allCases.compactMap { section in
-            let items = features.flatMap { $0.items(in: section) }
-            return items.isEmpty ? nil : UIMenu(title: section.title, children: items)
-        }
-    }
-
     private func configureToolbar() {
         let parent = controller.view!
         scroll.showsHorizontalScrollIndicator = false
@@ -307,23 +349,27 @@ final class LiveStudioPad {
 
     private func rebuildToolbar() {
         for item in [.pen, .marker, .eraser] + features.flatMap(\.tools) where toolButtons[item] == nil {
-            let button = UIButton(type: .system)
+            let button = StudioToolButton(type: .system)
+            button.inspect = { [weak self] in self?.showToolInspector(item) }
             button.setImage(UIImage(systemName: item.symbol) ?? UIImage(systemName: "pencil.tip"), for: .normal)
             button.accessibilityLabel = item.title
             button.accessibilityIdentifier = "studio." + item.rawValue
+            button.accessibilityHint = "Touch and hold or tap twice for tool settings."
             button.layer.cornerRadius = 10
             button.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
             toolButtons[item] = button
             addButton(button)
         }
         for button in features.flatMap({ $0.toolbarButtons() }) { addButton(button) }
-        menuButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
-        menuButton.accessibilityLabel = "Canvas tools and settings"
-        menuButton.showsMenuAsPrimaryAction = true
-        menuButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
-            completion(self?.menuGroups() ?? [])
-        }])
-        addButton(menuButton)
+        filesButton.setImage(UIImage(systemName: "folder"), for: .normal)
+        filesButton.accessibilityIdentifier = "studio.files"
+        filesButton.accessibilityLabel = "Drawings and screenshots"
+        filesButton.isPointerInteractionEnabled = true
+        filesButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            showSettings(.files, from: filesButton)
+        }, for: .touchUpInside)
+        addButton(filesButton)
     }
 
     private func addButton(_ button: UIButton) {

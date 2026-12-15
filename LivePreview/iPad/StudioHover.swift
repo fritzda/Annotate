@@ -21,17 +21,19 @@ final class StudioHover: NSObject, LiveStudioFeature {
         studio.surface.addSubview(ring)
         studio.surface.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
+    var multiplier: Double {
+        get { max(0.5, min(3, size.value)) }
+        set {
+            size.value = max(0.5, min(3, newValue))
+            studio.refresh()
+        }
+    }
+
     func items(in section: StudioMenuSection) -> [UIMenuElement] {
         guard section == .settings else { return [] }
         return [UIAction(title: "Hover cursor size", image: UIImage(systemName: "scope")) { [weak self] _ in
             guard let self else { return }
-            studio.present(StudioControlSheet("Hover cursor") {
-                StudioValueSlider("Size", value: size.value, in: 0.5...3, step: 0.1,
-                                  format: { String(format: "%.1f×", $0) }) { [weak self] newValue in
-                    self?.size.value = newValue
-                    self?.refresh()
-                }
-            })
+            studio.showSettings()
         }]
     }
     @objc private func hover(_ g: UIHoverGestureRecognizer) {
@@ -48,7 +50,7 @@ final class StudioHover: NSObject, LiveStudioFeature {
             ring.isHidden = true; return
         }
         let base = studio.cursorDiameter?(studio.tool) ?? 20
-        let diameter = max(4, min(240, base * size.value))
+        let diameter = max(4, min(240, base * multiplier))
         ring.bounds.size = CGSize(width: diameter, height: diameter)
         ring.center = position
         ring.layer.cornerRadius = diameter / 2
