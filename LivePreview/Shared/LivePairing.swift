@@ -240,6 +240,11 @@ enum LiveSetupLane: String, Codable, CaseIterable {
     }
 
     var priority: Int { paths[0].priority }
+
+    /// Keep the established lane and potential upgrades. A lost link restores every user-allowed lane.
+    func shouldDiscover(whileHealthy route: LiveMediaRoute?) -> Bool {
+        route.map { priority <= $0.priority } ?? true
+    }
 }
 
 enum LiveMediaRoute: String, Codable, CaseIterable {

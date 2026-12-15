@@ -8,6 +8,15 @@ private enum AutomaticRouteChecks {
         var failures = LiveRouteFailures()
         let order = [LiveSetupLane.bluetooth, .wifi, .cable].sorted { $0.priority < $1.priority }
         precondition(order == [.cable, .wifi, .bluetooth])
+        let discovery = { (route: LiveMediaRoute?, allowed: Set<LiveSetupLane>) in
+            allowed.filter { $0.shouldDiscover(whileHealthy: route) }
+        }
+        let all = Set(LiveSetupLane.allCases)
+        precondition(discovery(.cable, all) == [.cable])
+        precondition(discovery(.local, all) == [.cable, .wifi] && discovery(.nearby, all) == [.cable, .wifi])
+        precondition(discovery(.bluetooth, all) == all && discovery(nil, all) == all)
+        precondition(discovery(nil, [.cable, .wifi]) == [.cable, .wifi])
+        precondition(discovery(.cable, [.wifi]) == [] && discovery(nil, [.wifi]) == [.wifi])
         let usb = LivePairRouteHint(lane: .cable, session: nil, failedRun: nil, failed: [])
         precondition(usb.choices(for: run, suppressed: [], cableAvailable: true) == [.cable])
         precondition(usb.choices(for: run, suppressed: [], cableAvailable: false).isEmpty)
@@ -59,6 +68,6 @@ private enum AutomaticRouteChecks {
         precondition(LiveRouteHandoff.declinedProposal(rejection) == proposal && LiveRouteHandoff.policy(in: rejection) == nil)
         let policy = try LiveRouteHandoff.policy(for: run, automatic: false)
         precondition(LiveRouteHandoff.policy(in: policy)?.run == run && LiveRouteHandoff.policy(in: policy)?.automatic == false)
-        print("PASS authenticated USB, local and nearby Wi-Fi, offline Bluetooth fallback, cooldown expiry, concurrent offers, proof reservations, run isolation and legacy requests")
+        print("PASS authenticated USB, local and nearby Wi-Fi, offline Bluetooth fallback, discovery restored on loss, cooldown expiry, concurrent offers, proof reservations, run isolation and legacy requests")
     }
 }

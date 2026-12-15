@@ -31,6 +31,7 @@ final class LivePadPairing {
 
     func setAutomatic(_ enabled: Bool, run: UUID) {
         automaticRun = enabled && manualRun != run ? run : nil
+        refreshDiscovery()
     }
     private var lastOfferedRun: UUID?
     private var outstandingOffer: (run: UUID, deadline: ContinuousClock.Instant)?
@@ -70,6 +71,7 @@ final class LivePadPairing {
     private var lastBluetoothProbe = ContinuousClock.now.advanced(by: .seconds(-10))
     private var lastPoll = ContinuousClock.now.advanced(by: .seconds(-10))
     private var browser: NWBrowser?
+    private var discoveringBluetooth = false
     private var timer: Task<Void, Never>?
     private var attempt: Task<Void, Never>?
     private var operationID: UUID?
@@ -112,12 +114,33 @@ final class LivePadPairing {
     }
 
     private func discover() {
-        if scansWiFi && browser == nil { discoverWiFi() }
-        if scansBluetooth { discoverBluetooth() }
+        refreshDiscovery()
         LivePadCableTransport.shared.onCandidate = { [weak self] candidate in
             guard let self, candidate.lane == .pairing else { return }
             self.cableOffers = [candidate.sessionID: candidate]
             self.tick()
+        }
+    }
+
+    func refreshDiscovery() {
+        guard Self.owner === self, canUseStore, UIApplication.shared.isProtectedDataAvailable else { return }
+        let active = openAutomaticSession
+        let healthy = discoveryMode == .automatic && active?.live == true ? active?.route : nil
+        if scansWiFi && LiveSetupLane.wifi.shouldDiscover(whileHealthy: healthy) {
+            if browser == nil { discoverWiFi() }
+        } else if let browser {
+            self.browser = nil
+            browser.cancel()
+            wireless.removeAll()
+        }
+        let bluetooth = scansBluetooth && LiveSetupLane.bluetooth.shouldDiscover(whileHealthy: healthy)
+        guard bluetooth != discoveringBluetooth else { return }
+        discoveringBluetooth = bluetooth
+        if bluetooth { discoverBluetooth() }
+        else {
+            LivePadBluetoothTransport.shared.endDiscovery()
+            bluetoothIDs.removeAll()
+            bluetoothInfo.removeAll()
         }
     }
 
@@ -167,6 +190,7 @@ final class LivePadPairing {
     func background() {
         timer?.cancel(); timer = nil
         browser?.cancel(); browser = nil
+        discoveringBluetooth = false
         if Self.owner === self {
             Self.owner = nil
             LivePadCableTransport.shared.onCandidate = nil
@@ -246,7 +270,7 @@ final class LivePadPairing {
     private func tick() {
         let active = openAutomaticSession
         guard canUseStore, idle() || active != nil, UIApplication.shared.isProtectedDataAvailable else { return }
-        if scansWiFi && browser == nil { discoverWiFi() }
+        refreshDiscovery()
         if scansUSB { try? LivePadCableTransport.shared.startDiscovery() }
         guard operationID == nil else { return }
         let choices = routes
@@ -325,11 +349,7 @@ final class LivePadPairing {
                 rows.append((scanning ? "Stop Bluetooth discovery" : "Find Macs over Bluetooth", { [weak self] in
                     guard let self else { return }
                     UserDefaults.standard.set(!scanning, forKey: self.bluetoothPreference)
-                    if scanning {
-                        LivePadBluetoothTransport.shared.endDiscovery()
-                        self.bluetoothIDs.removeAll()
-                        self.bluetoothInfo.removeAll()
-                    } else { self.discoverBluetooth() }
+                    self.refreshDiscovery()
                     self.picker?.reload()
                 }))
             }
@@ -354,13 +374,8 @@ final class LivePadPairing {
                 queued = nil
                 UserDefaults.standard.set(choice.rawValue, forKey: discoveryPreference)
                 if choice == .automatic || choice == .bluetooth { UserDefaults.standard.set(true, forKey: bluetoothPreference) }
-                if !scansWiFi { browser?.cancel(); browser = nil; wireless.removeAll() }
                 if !scansUSB { LivePadCableTransport.shared.stop(); cableOffers.removeAll(); cableInfo.removeAll() }
-                if !scansBluetooth {
-                    LivePadBluetoothTransport.shared.endDiscovery()
-                    bluetoothIDs.removeAll(); bluetoothInfo.removeAll()
-                }
-                discover()
+                refreshDiscovery()
                 tick()
                 self.picker?.reload()
             })
