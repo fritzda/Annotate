@@ -7,6 +7,9 @@ app="$out/ScreenProbe.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/swift-modules"
 cp "$base/Mac/Info.plist" "$app/Contents/Info.plist"
 cp "$tls/fixture.cnf" "$app/Contents/Resources/fixture.cnf"
+artwork="$base/Shared/Assets.xcassets/AppIcon.appiconset/AnnotateLive.png"
+xcrun --sdk macosx swift -module-cache-path "$out/swift-modules" "$base/make-mac-icon.swift" "$artwork" "$out/AnnotateLive.iconset"
+iconutil --convert icns "$out/AnnotateLive.iconset" --output "$app/Contents/Resources/AnnotateLive.icns"
 case "${LIVE_MAC_PROFILE:-sandbox}" in
     sandbox) set -- ;;
     direct-cable)
