@@ -42,8 +42,8 @@ enum SlidePlayer {
                        windowControls: Bool, editorUI: Bool, markers: [String], playbackName: String? = nil) -> Bool {
         guard nativeBundles.contains(bundle), frame.width >= 120, frame.height >= 100,
               display.insetBy(dx: -1, dy: -1).contains(frame), !editorUI, !hasDocument else { return false }
+        if bundle == "com.microsoft.Powerpoint", NativeSlideShow.powerPointDeck(in: title) != nil { return true }
         let title = title.lowercased()
-        if bundle == "com.microsoft.Powerpoint", title.hasPrefix("powerpoint slide show - ["), title.hasSuffix("]") { return true }
         guard !title.contains("presenter display"), !title.contains("presenter view"),
               !title.contains("speaker notes"), !title.hasPrefix("rehears") else { return false }
         let names = (markers + [title]).map { $0.lowercased() }

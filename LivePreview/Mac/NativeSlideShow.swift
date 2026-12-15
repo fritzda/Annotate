@@ -39,9 +39,7 @@ final class NativeSlideShow {
             let deck = property("pptP", of: showing)
             let name = try run.string("pnam", of: deck)
             let path = try run.string("fNam", of: deck)
-            let literal = "PowerPoint Slide Show - ["
-            let titleMatches = windowTitle.hasPrefix(literal) && windowTitle.hasSuffix("]") &&
-                Self.sameName(String(windowTitle.dropFirst(literal.count).dropLast()), name)
+            let titleMatches = Self.powerPointDeck(in: windowTitle).map { Self.sameName($0, name) } == true
             if !titleMatches {
                 let actual = try CGRect(x: run.get("plft", of: showing).doubleValue, y: run.get("ptop", of: showing).doubleValue,
                     width: run.get("pwid", of: showing).doubleValue, height: run.get("hght", of: showing).doubleValue)
@@ -57,6 +55,15 @@ final class NativeSlideShow {
         let id = try run.string("ID  ", of: front)
         return NativeSlideShow(.keynote, pid: pid, document: object("docu", form: formUniqueID,
             key: NSAppleEventDescriptor(string: id)), identity: id, name: try run.string("pnam", of: front))
+    }
+
+    nonisolated static func powerPointDeck(in title: String) -> String? {
+        guard title.last == "]", let bracket = title.firstIndex(of: "[") else { return nil }
+        let prefix = title[..<bracket].trimmingCharacters(in: .whitespaces).lowercased()
+        guard let dash = prefix.last, ["-", "–", "—"].contains(dash),
+              prefix.dropLast().trimmingCharacters(in: .whitespaces) == "powerpoint slide show" else { return nil }
+        let name = title[title.index(after: bracket)..<title.index(before: title.endIndex)]
+        return name.isEmpty ? nil : String(name)
     }
 
     nonisolated static func sameName(_ lhs: String, _ rhs: String) -> Bool {

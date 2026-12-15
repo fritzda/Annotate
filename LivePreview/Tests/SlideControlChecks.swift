@@ -81,7 +81,13 @@ enum SlideControlChecks {
                                hasDocument: document, windowControls: controls, editorUI: editor, markers: markers)
         }
         let keynote = "com.apple.iWork.Keynote", ppt = "com.microsoft.Powerpoint"
-        precondition(native(ppt, "PowerPoint Slide Show - [Quarterly Workshop]"))
+        for dash in ["-", "–", "—"] {
+            let title = "PowerPoint Slide Show \(dash) [Quarterly Workshop]"
+            precondition(native(ppt, title))
+            precondition(NativeSlideShow.powerPointDeck(in: title) == "Quarterly Workshop")
+        }
+        precondition(NativeSlideShow.powerPointDeck(in: "Quarterly Workshop – PowerPoint") == nil)
+        precondition(NativeSlideShow.powerPointDeck(in: "PowerPoint Slide Show – []") == nil)
         precondition(native("com.apple.Keynote", "Quarterly Workshop", frame: display, controls: false))
         precondition(native(keynote, "Quarterly Workshop", frame: display, controls: false))
         precondition(native(keynote, "Quarterly Workshop", markers: ["Slideshow"]))
