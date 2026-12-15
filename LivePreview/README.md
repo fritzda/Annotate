@@ -42,7 +42,7 @@ After video appears, tap **Mac cursor** on the iPad. In Annotate Live on the Mac
 
 For a single document, bring a Safari, Preview, Finder or TextEdit window forward and choose **Allow iPad Cursor in Frontmost Window** in the status menu. This grant follows that document and ends when focus changes. Either grant ends when video freezes, the iPad disconnects, the display switches or the Mac loses permission. Drawing still works on a frozen picture. After a fresh picture appears, approve cursor control again or enable it in the Mac status menu. A held drag renews every 100 ms and releases after 500 ms without a valid move or hold.
 
-Choose **Settings → Trackpad gestures → Always On** to use gestures while drawing. **Cursor Only** is the default. Single-finger and Pencil drawing keep their normal ink behavior with a drawing tool selected.
+Select **Pen**, **Highlighter** or a shape to draw again. The Mac’s cursor approval stays available when you change tools. With the default **Cursor Only** setting, drawing tools use single-finger and Pencil input. Choose **Settings → Trackpad gestures → Always On** to scroll with two fingers while drawing with the Pencil.
 
 | iPad gesture | Mac action |
 | --- | --- |

@@ -47,6 +47,9 @@ private enum TrackpadTouchChecks {
 
     static func main() throws {
         let studio = LiveStudioPad(), feature = StudioTrackpad(studio: studio)
+        let originalMode = feature.gesturesWhileDrawing
+        feature.gesturesWhileDrawing = false
+        defer { feature.gesturesWhileDrawing = originalMode }
         studio.refreshFeature = { [weak feature] in feature?.refresh() }
         feature.refresh()
         studio.tool = .cursor
@@ -104,6 +107,7 @@ private enum TrackpadTouchChecks {
             let exchange = [studio.controls[0], approval] + commands
             try encoder.encode(exchange.map(encoder.encode)).write(to: URL(fileURLWithPath: output))
         }
+        checkHeldCursorHandoff(studio, feature: feature, recognizer: recognizer)
         studio.controller.playback.accept(.live)
         precondition(studio.controller.playback.requestToggle() == .frozen)
         feature.refresh()
@@ -131,8 +135,20 @@ private enum TrackpadTouchChecks {
         precondition(feature.receive(next))
         studio.tool = .pen
         feature.gesturesWhileDrawing = true
-        defer { feature.gesturesWhileDrawing = false }
         precondition(recognizer.isEnabled && studio.canvas.drawingGestureRecognizer.isEnabled)
+        let ink = studio.canvas.drawingGestureRecognizer
+        precondition(recognizer.delegate?.gestureRecognizer?(recognizer, shouldRecognizeSimultaneouslyWith: ink) == true,
+                     "Two scrolling fingers must allow a Pencil stroke to begin on the same canvas")
+        precondition(recognizer.delegate?.gestureRecognizer?(recognizer, shouldRecognizeSimultaneouslyWith: UIPanGestureRecognizer()) != true)
+        precondition(recognizer.allowedTouchTypes == [NSNumber(value: UITouch.TouchType.direct.rawValue)])
+        let count = studio.controls.count
+        recognizer.reset()
+        let drawingFinger = Contact(30, 50)
+        recognizer.touchesBegan([drawingFinger], with: sample)
+        drawingFinger.point.x += 12
+        recognizer.touchesMoved([drawingFinger], with: sample)
+        precondition(studio.controls.count == count, "A single drawing finger sent Mac input")
+        recognizer.reset()
         precondition(studio.controller.playback.requestToggle() == .frozen)
         feature.refresh()
         precondition(!recognizer.isEnabled && studio.tool == .pen && studio.canvas.drawingGestureRecognizer.isEnabled)
@@ -156,6 +172,32 @@ private enum TrackpadTouchChecks {
         studio.tool = .cursor
         feature.refresh()
         precondition(!recognizer.isEnabled && studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 3)
-        print("PASS UIKit cursor and scroll delivery, frozen drawing, fresh-frame approval, Always On resumption and Keep Off")
+        print("PASS UIKit cursor and scroll delivery, held-drag handoff, PencilKit gesture arbitration, frozen drawing, fresh-frame approval and Keep Off")
+    }
+
+    private static func checkHeldCursorHandoff(_ studio: LiveStudioPad, feature: StudioTrackpad,
+                                               recognizer: StudioTrackpadRecognizer) {
+        func lastAction() -> TrackpadAction? {
+            studio.controls.last?.payload.flatMap(TrackpadInput.read)?.action
+        }
+        let requests = studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count
+        let approved = feature.controlledApp
+        let ink = studio.canvas.drawingGestureRecognizer
+        precondition(recognizer.delegate?.gestureRecognizer?(recognizer, shouldRecognizeSimultaneouslyWith: ink) != true)
+        recognizer.reset()
+        recognizer.touchesBegan([Contact(60, 45)], with: Sample())
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while lastAction() != .dragBegin, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        precondition(lastAction() == .dragBegin)
+        for tool in [LiveStudioTool.pen, .marker, .rectangle] {
+            studio.tool = tool
+            studio.refresh()
+            precondition(lastAction() == .cancel && !recognizer.isEnabled && ink.isEnabled == tool.isPencilKit)
+            precondition(feature.controlledApp == approved)
+        }
+        studio.tool = .cursor
+        studio.refresh()
+        precondition(recognizer.isEnabled && !ink.isEnabled)
+        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == requests)
     }
 }
