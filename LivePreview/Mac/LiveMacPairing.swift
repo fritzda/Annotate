@@ -16,6 +16,7 @@ final class LiveMacPairing: NSObject {
     private let pair = NSButton()
     private let cancel = NSButton()
     private let forget = NSButton()
+    private weak var forgetSheet: NSWindow?
     private var listener: NWListener?
     private let cable = LiveMacCableTransport()
     private var wifiSelected = true
@@ -41,17 +42,19 @@ final class LiveMacPairing: NSObject {
         self.makeWirelessListener = makeWirelessListener
         super.init()
         for (button, title, action) in [(pair, "Pair an iPad", #selector(pairButton)),
-            (cancel, "Cancel", #selector(cancelButton)), (forget, "Forget iPad", #selector(forgetButton))] {
+            (cancel, String(localized: "Cancel"), #selector(cancelButton)),
+            (forget, String(localized: "Forget iPad"), #selector(forgetButton))] {
             button.title = title
             button.bezelStyle = .rounded
             button.target = self
             button.action = action
         }
+        forget.controlSize = .small
         controls.orientation = .vertical
         controls.alignment = .leading
         let buttons = NSStackView(views: [pair, cancel, forget])
-        controls.addArrangedSubview(buttons)
         controls.addArrangedSubview(status)
+        controls.addArrangedSubview(buttons)
         controls.addArrangedSubview(routeStatus)
         routeStatus.preferredMaxLayoutWidth = 540
         routeStatus.textColor = .secondaryLabelColor
@@ -79,6 +82,7 @@ final class LiveMacPairing: NSObject {
             return
         }
         if previous != nil, previous != peer {
+            dismissForgetSheet()
             cancelEnrollment()
             closeConnections()
             stopWireless()
@@ -253,7 +257,7 @@ final class LiveMacPairing: NSObject {
         pair.isHidden = peer != nil
         forget.isHidden = peer == nil
         cancel.isHidden = enrollID == nil && outbound == nil
-        if let peer { status.stringValue = "Paired with \(peer.name)" }
+        if let peer { status.stringValue = String(localized: "Paired with \(peer.name)") }
         else if enrollID == nil { status.stringValue = outbound == nil ? "Choose Pair an iPad to allow pairing for 90 seconds." :
             "On your iPad, tap Connect and choose Annotate Mac." }
     }
@@ -280,6 +284,7 @@ final class LiveMacPairing: NSObject {
     }
 
     func closeEnrollmentWindow() {
+        dismissForgetSheet()
         if enrollment.deadline != nil || enrollID != nil { cancelButton() }
     }
 
@@ -303,6 +308,46 @@ final class LiveMacPairing: NSObject {
     }
 
     @objc private func forgetButton() {
+        guard canUseStore, Self.unlocked, let expectedPeer = peer, let window = controls.window, window.isVisible,
+              window.attachedSheet == nil, forgetSheet == nil else { return }
+        let expectedInstance = instance
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Forget this iPad?")
+        alert.informativeText = String(localized: "Sharing with \(expectedPeer.name) will stop. Pair again to connect to this Mac.",
+                                       comment: "The name belongs to the currently paired iPad.")
+        let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
+        let confirm = alert.addButton(withTitle: String(localized: "Forget iPad"))
+        confirm.hasDestructiveAction = true
+        confirm.keyEquivalent = ""
+        let sheet = alert.window
+        forgetSheet = sheet
+        // AppKit assigns only one key equivalent per button. Keep Escape local to this sheet.
+        let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak sheet, weak cancel] event in
+            guard let sheet, event.window === sheet, event.keyCode == 53,
+                  event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty else { return event }
+            cancel?.performClick(nil)
+            return nil
+        }
+        alert.beginSheetModal(for: window) { [weak self, weak window] response in
+            if let escape { NSEvent.removeMonitor(escape) }
+            guard let self, self.forgetSheet === sheet else { return }
+            self.forgetSheet = nil
+            guard response == .alertSecondButtonReturn, let window, window.isVisible, self.controls.window === window,
+                  self.instance == expectedInstance, self.peer == expectedPeer, self.canUseStore, Self.unlocked else { return }
+            guard (try? self.store.read()) == expectedPeer else { self.start(); return }
+            self.forgetPeer()
+        }
+        cancel.keyEquivalent = "\r"
+    }
+
+    private func dismissForgetSheet() {
+        guard let sheet = forgetSheet else { return }
+        forgetSheet = nil
+        sheet.sheetParent?.endSheet(sheet, returnCode: .cancel)
+    }
+
+    private func forgetPeer() {
         // End the display grant even if the Keychain cannot remove the persistent record.
         onForget?()
         do {
@@ -323,6 +368,7 @@ final class LiveMacPairing: NSObject {
     }
 
     func stop() {
+        dismissForgetSheet()
         canUseStore = false
         peer = nil
         cancelEnrollment()
