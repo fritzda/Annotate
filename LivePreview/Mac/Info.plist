@@ -4,6 +4,7 @@
 <key>CFBundleIdentifier</key><string>org.example.annotate-m0-media.dev.ScreenProbe</string>
 <key>CFBundleName</key><string>Annotate Live</string>
 <key>CFBundleDisplayName</key><string>Annotate Live</string>
+<key>CFBundleIconFile</key><string>AnnotateLive.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>4</string>
 <key>CFBundleShortVersionString</key><string>0.2</string>
