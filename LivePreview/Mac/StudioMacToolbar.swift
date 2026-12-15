@@ -62,7 +62,7 @@ final class StudioMacToolbar: NSObject, LiveStudioMacFeature, NSWindowDelegate {
     @objc private func show() {
         open = true
         dockPanel()
-        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
         displayChanged()
     }
     func windowWillClose(_ notification: Notification) {
