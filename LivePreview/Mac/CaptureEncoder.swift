@@ -21,11 +21,9 @@ struct CaptureFrame: @unchecked Sendable {
 final class CaptureEncoder {
     private let frameRate: Int32
     private let session: VTCompressionSession
-    private let suppressRepeats: Bool
-    private var previousPixels: Data?
+    private var previousImage: CVPixelBuffer?
 
     init(width: Int, height: Int, bluetooth: Bool = false) throws {
-        suppressRepeats = bluetooth
         frameRate = bluetooth ? 6 : 24
         var created: VTCompressionSession?
         let specification: [CFString: Any] = [
@@ -57,10 +55,9 @@ final class CaptureEncoder {
     deinit { VTCompressionSessionInvalidate(session) }
 
     func encode(_ frame: CaptureFrame) throws -> Data? {
-        // ScreenCaptureKit may emit complete frames even while the shared pixels are unchanged.
-        // Compare the visible NV12 planes, excluding row padding, before spending radio time.
-        let pixels = suppressRepeats ? Self.visiblePixels(frame.image) : nil
-        if let pixels, pixels == previousPixels { return nil }
+        // Complete samples can repeat on every route. Compare the two retained IOSurfaces
+        // in place, ignoring row padding. A one-pixel or chroma-only change still gets sent.
+        if let previousImage, Self.samePixels(previousImage, frame.image) { return nil }
         let result = OSAllocatedUnfairLock(initialState: Optional<Result<Data?, CaptureFailure>>.none)
         let forceIDR = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         var flags: VTEncodeInfoFlags = []
@@ -88,26 +85,35 @@ final class CaptureEncoder {
                        "Finish desktop frame")
         guard let value = result.withLock({ $0 }) else { throw CaptureFailure("H.264 frame was not delivered.") }
         let bytes = try value.get()
-        if bytes != nil { previousPixels = pixels }
+        if bytes != nil { previousImage = frame.image }
         return bytes
     }
 
-    private static func visiblePixels(_ image: CVPixelBuffer) -> Data? {
-        guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-              CVPixelBufferGetPlaneCount(image) == 2, CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return nil }
-        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
-        var result = Data(capacity: CVPixelBufferGetWidth(image) * CVPixelBufferGetHeight(image) * 3 / 2)
+    private static func samePixels(_ lhs: CVPixelBuffer, _ rhs: CVPixelBuffer) -> Bool {
+        if lhs === rhs { return true }
+        let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        guard CVPixelBufferGetPixelFormatType(lhs) == format, CVPixelBufferGetPixelFormatType(rhs) == format,
+              CVPixelBufferGetPlaneCount(lhs) == 2, CVPixelBufferGetPlaneCount(rhs) == 2,
+              CVPixelBufferLockBaseAddress(lhs, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(lhs, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(rhs, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(rhs, .readOnly) }
         for plane in 0..<2 {
-            guard let base = CVPixelBufferGetBaseAddressOfPlane(image, plane) else { return nil }
-            let bytes = base.assumingMemoryBound(to: UInt8.self)
-            let width = CVPixelBufferGetWidthOfPlane(image, plane) * (plane == 0 ? 1 : 2)
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane)
-            guard stride >= width else { return nil }
-            let height = CVPixelBufferGetHeightOfPlane(image, plane)
-            if width == stride { result.append(bytes, count: stride * height) }
-            else { for row in 0..<height { result.append(bytes.advanced(by: row * stride), count: width) } }
+            let width = CVPixelBufferGetWidthOfPlane(lhs, plane)
+            let height = CVPixelBufferGetHeightOfPlane(lhs, plane)
+            let count = width * (plane == 0 ? 1 : 2)
+            let aStride = CVPixelBufferGetBytesPerRowOfPlane(lhs, plane)
+            let bStride = CVPixelBufferGetBytesPerRowOfPlane(rhs, plane)
+            guard width == CVPixelBufferGetWidthOfPlane(rhs, plane), height == CVPixelBufferGetHeightOfPlane(rhs, plane),
+                  aStride >= count, bStride >= count, let a = CVPixelBufferGetBaseAddressOfPlane(lhs, plane),
+                  let b = CVPixelBufferGetBaseAddressOfPlane(rhs, plane) else { return false }
+            if aStride == count && bStride == count {
+                if memcmp(a, b, count * height) != 0 { return false }
+            } else {
+                for row in 0..<height where memcmp(a + row * aStride, b + row * bStride, count) != 0 { return false }
+            }
         }
-        return result
+        return true
     }
 
     private static func check(_ status: OSStatus, _ action: String) throws {
@@ -149,28 +155,41 @@ final class CaptureEncoder {
         }
         guard hasSPS, hasPPS else { return nil }
 
-        var avcc = Data(count: size)
-        let copied = avcc.withUnsafeMutableBytes { bytes in
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: bytes.baseAddress!)
-        }
-        guard copied == noErr else { return nil }
-        var offset = 0
-        var hasIDR = false
-        while offset < size {
-            guard size - offset >= Int(header) else { return nil }
-            var length = 0
-            for _ in 0..<header {
-                length = length << 8 | Int(avcc[offset])
-                offset += 1
+        func appendSlices(_ bytes: UnsafePointer<UInt8>) -> Data? {
+            var offset = 0
+            var hasIDR = false
+            while offset < size {
+                guard size - offset >= Int(header) else { return nil }
+                var length = 0
+                for _ in 0..<header {
+                    length = length << 8 | Int(bytes[offset])
+                    offset += 1
+                }
+                guard length > 0, length <= size - offset else { return nil }
+                let type = bytes[offset] & 0x1f
+                guard !(1...4).contains(type) else { return nil }
+                hasIDR = hasIDR || type == 5
+                unit.append(contentsOf: startCode)
+                unit.append(bytes + offset, count: length)
+                offset += length
             }
-            guard length > 0, length <= size - offset else { return nil }
-            let type = avcc[offset] & 0x1f
-            guard !(1...4).contains(type) else { return nil }
-            hasIDR = hasIDR || type == 5
-            unit.append(contentsOf: startCode)
-            unit.append(avcc[offset..<offset + length])
-            offset += length
+            return hasIDR && unit.count <= maximumAccessUnit ? unit : nil
         }
-        return hasIDR && unit.count <= maximumAccessUnit ? unit : nil
+        // VideoToolbox usually supplies one contiguous block. Read it directly while the
+        // sample owns it. Fragmented output still follows Core Media's copying path.
+        var pointer: UnsafeMutablePointer<Int8>?
+        var contiguous = 0
+        if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &contiguous,
+                                       totalLengthOut: nil, dataPointerOut: &pointer) == noErr,
+           contiguous == size, let pointer {
+            return withExtendedLifetime(block) { appendSlices(UnsafeRawPointer(pointer).assumingMemoryBound(to: UInt8.self)) }
+        }
+        var copy = Data(count: size)
+        return copy.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: base) == noErr
+            else { return nil }
+            return appendSlices(base.assumingMemoryBound(to: UInt8.self))
+        }
     }
 }

@@ -11,6 +11,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private let displayButton = UIButton(type: .system)
     let settingsButton = UIButton(type: .system)
     private let statusBar = UIStackView()
+    private let videoButton = UIButton(type: .system)
     private let connectionButton = UIButton(type: .system)
     private lazy var pairing = LivePadPairing(presenter: self, idle: { [weak self] in
         guard let self else { return false }
@@ -53,6 +54,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private var decoder: LiveVideoDecoder?
     private var decodeTask: Task<Void, Never>?
     private var pendingVideo: Data?
+    private var playback = LiveVideoPlayback()
     private var report: LivePadStatus?
     private var lastSignature: UInt64?
     private var selection = LivePadDisplaySelection()
@@ -65,7 +67,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     var activeDisplayID: UUID? { selection.active?.id }
     var activeDisplayDocumentID: UUID? { selection.active?.documentID }
     var activeDisplayEpoch: UUID? { selection.active == nil ? nil : selection.lastEpoch }
-    private var liveStatus: String { selection.active.map { "Live · \($0.name)" } ?? "Live" }
+    private var liveStatus: String {
+        guard let display = selection.active else { return "Live" }
+        return playback.phase == .unavailable ? "Live · \(display.name)" : display.name
+    }
 
     func sendFeatureControl(_ bytes: Data) {
         guard displayReady, activeDisplayEpoch != nil, !inBackground, !obscured else { return }
@@ -110,18 +115,20 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         displayButton.accessibilityLabel = "Choose Mac display"
         displayButton.accessibilityIdentifier = "liveDisplayPicker"
         displayButton.showsMenuAsPrimaryAction = true
+        videoButton.accessibilityIdentifier = "liveVideoToggle"
+        videoButton.addTarget(self, action: #selector(toggleVideo), for: .touchUpInside)
         settingsButton.setImage(UIImage(systemName: "gearshape"), for: .normal)
         settingsButton.accessibilityLabel = "Settings"
         settingsButton.accessibilityIdentifier = "studio.settings"
         settingsButton.isPointerInteractionEnabled = true
         settingsButton.addAction(UIAction { [weak self] _ in self?.studio?.showSettings() }, for: .touchUpInside)
         connectionButton.addTarget(self, action: #selector(changeConnection), for: .touchUpInside)
-        for item in [statusLabel, displayButton, toolsButton, settingsButton, connectionButton] {
+        for item in [statusLabel, displayButton, videoButton, toolsButton, settingsButton, connectionButton] {
             statusBar.addArrangedSubview(item)
         }
         statusBar.spacing = 8
         statusBar.alignment = .center
-        for button in [displayButton, toolsButton, settingsButton, connectionButton] {
+        for button in [displayButton, videoButton, toolsButton, settingsButton, connectionButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
@@ -403,6 +410,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
                     do { try receiveControl(bytes) }
                     catch { finish(state: "failed", message: "Invalid Mac control message", reason: "control") }
                 } else if type == 1 {
+                    guard playback.mayDecode else { return }
                     if selection.lastEpoch == nil, selection.catalog.isEmpty {
                         finish(state: "failed", message: "Update Annotate Live on your Mac to share a display.",
                                reason: "displayProtocol")
@@ -472,6 +480,11 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
 
     private func prepareVideo(id: UUID, epoch: UUID) -> Bool {
         if decoder != nil { return true }
+        if surface.video != nil {
+            // The existing Metal layer still holds this grant's frozen image and live ink.
+            decoder = LiveVideoDecoder()
+            return true
+        }
         guard let device = MTLCreateSystemDefaultDevice(), let video = LiveVideoView(device: device) else {
             finish(state: "failed", message: "Video display unavailable", reason: "render")
             return false
@@ -489,7 +502,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     }
 
     private func decodeNext(id: UUID) {
-        guard !obscured, !inBackground, !awaitingPauseTicket, decodeTask == nil, let bytes = pendingVideo,
+        guard playback.mayDecode, !obscured, !inBackground, !awaitingPauseTicket, decodeTask == nil, let bytes = pendingVideo,
               let epoch = activeDisplayEpoch, prepareVideo(id: id, epoch: epoch), let decoder else { return }
         pendingVideo = nil
         decodeTask = Task { [weak self] in
@@ -516,6 +529,9 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private func presented(id: UUID, epoch: UUID, width: Int, height: Int, signature: UInt64) {
         guard sessionID == id, selection.accepts(epoch), !inBackground, !awaitingPauseTicket, let report else { return }
         let first = !displayReady
+        let resumed = playback.phase == .waitingForFreshFrame
+        playback.didPresent()
+        if resumed { updateVideoButton() }
         report.record.renderedFrames += 1
         if let lastSignature, lastSignature != signature { report.record.changedFrames += 1 }
         lastSignature = signature
@@ -534,7 +550,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             UIApplication.shared.isIdleTimerDisabled = true
             updateControls()
         }
-        report.save(immediately: first)
+        report.save(immediately: first || resumed)
     }
 
     var retainedNativeRevisions: [UUID] {
@@ -577,12 +593,16 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         updateControls()
     }
 
-    private func releaseVideo() {
+    private func stopDecoder() {
         decodeTask?.cancel()
         decodeTask = nil
         pendingVideo = nil
         if let decoder { Task { await decoder.close() } }
         decoder = nil
+    }
+
+    private func releaseVideo() {
+        stopDecoder()
         picker.setVisible(false, forFirstResponder: surface.canvas)
         surface.canvas.resignFirstResponder()
         surface.pauseVideo()
@@ -613,9 +633,45 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         toolsButton.isEnabled = displayReady
         connectionButton.setTitle(authorization == nil ? "Connect" : "Stop", for: .normal)
         connectionButton.tintColor = authorization == nil ? .systemBlue : .systemRed
+        updateVideoButton()
         updateDisplayMenu()
         studio?.refresh()
     }
+
+    @objc private func toggleVideo() {
+        guard displayReady, !obscured, !inBackground, let link, let epoch = activeDisplayEpoch,
+              let mode = playback.requestToggle() else { return }
+        if mode == .frozen {
+            surface.video?.hold()
+            stopDecoder()
+        }
+        updateVideoButton()
+        report?.save(immediately: true)
+        let control = LiveVideoControl(kind: .request, epoch: epoch, mode: mode)
+        if let bytes = try? JSONEncoder().encode(control) { link.sendControl(bytes) }
+    }
+
+    private func updateVideoButton() {
+        videoButton.isHidden = playback.phase == .unavailable
+        videoButton.isEnabled = displayReady && playback.mayToggle
+        let title: String
+        switch playback.phase {
+        case .unavailable, .live: title = "LIVE"
+        case .freezing: title = "Freezing…"
+        case .frozen: title = "Frozen"
+        case .resuming, .waitingForFreshFrame: title = "Resuming…"
+        }
+        var style = UIButton.Configuration.tinted()
+        style.cornerStyle = .capsule
+        style.buttonSize = .small
+        style.title = title
+        style.baseForegroundColor = playback.phase == .live ? .systemGreen : .label
+        videoButton.configuration = style
+        videoButton.accessibilityLabel = playback.phase == .frozen ? "Resume Mac video" : "Freeze Mac video"
+        videoButton.accessibilityValue = title
+        report?.record.videoMode = playback.phase == .unavailable ? nil : playback.phase.rawValue
+    }
+
 }
 
 private extension LiveCanvasController {
@@ -685,6 +741,12 @@ private extension LiveCanvasController {
             case .acknowledge, .select: throw ProbeFailure("Unexpected Mac display request.")
             }
             updateControls()
+        } else if let control = LiveVideoControl.read(bytes, epoch: activeDisplayEpoch), control.kind == .state {
+            playback.accept(control.mode)
+            if playback.phase == .waitingForFreshFrame { surface.video?.resume() }
+            updateVideoButton()
+            if displayReady { statusLabel.text = liveStatus }
+            report?.save(immediately: true)
         } else if let invitation = try LiveRouteHandoff.decode(bytes) {
             guard !obscured, !inBackground, authorization?.redirect(to: invitation) == true else {
                 throw ProbeFailure("Invalid Mac route invitation.")
@@ -702,6 +764,8 @@ private extension LiveCanvasController {
             drawings.remember(previous.documentID, input: input, size: surface.canvas.bounds.size)
         }
         displayReady = false
+        playback = LiveVideoPlayback()
+        report?.record.videoMode = nil
         pendingBaseline = nil
         lastSignature = nil
         releaseVideo()

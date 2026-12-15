@@ -40,6 +40,7 @@ final class LiveLink {
     private var awaitingReceipt: UInt64?
     private var snapshotSentAt = ContinuousClock.now
     private var latestSnapshot: Data?
+    private var pictureDrained: (() -> Void)?
     private(set) var radioReceiptCount = 0
     var onRadioReceipt: ((Int) -> Void)?
 
@@ -164,7 +165,16 @@ final class LiveLink {
         enqueue(type: type, data: data, ordered: false)
     }
 
+    /// The capture producer can replace raw frames until the previous picture drains.
+    /// Bluetooth waits for its authenticated receipt. Other routes wait for the network write.
+    func sendPicture(_ data: Data, whenDrained: @escaping @MainActor () -> Void) {
+        guard role == .mac, !closed, ending == nil, Self.valid(data.count, type: 1, sender: role) else { return }
+        pictureDrained = whenDrained
+        sendLatest(type: 1, data: data)
+    }
+
     func discardWaitingSnapshot() {
+        pictureDrained = nil
         latestSnapshot = nil
         let snapshotType: UInt8 = role == .mac ? 1 : 2
         pending.removeAll { !$0.ordered && $0.type == snapshotType }
@@ -264,6 +274,9 @@ final class LiveLink {
             awaitingReceipt = id
             snapshotSentAt = .now
             send(type: 8, data: radioSnapshot(latestSnapshot, id: id))
+        } else if awaitingReceipt == nil, latestSnapshot == nil, let drained = pictureDrained {
+            pictureDrained = nil
+            drained()
         }
     }
 
@@ -434,6 +447,7 @@ final class LiveLink {
         timer = nil
         pending.removeAll()
         latestSnapshot = nil
+        pictureDrained = nil
         receiveBuffer = Data()
         connection.stateUpdateHandler = nil
         connection.cancel()

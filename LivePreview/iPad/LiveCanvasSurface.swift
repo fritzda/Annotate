@@ -17,6 +17,8 @@ final class LiveVideoView: UIView {
     private let cache: CVMetalTextureCache
     private var active = true
     private var presenting = false
+    private var holding = false
+    private var presentationGeneration: UInt = 0
     private var pending: LiveVideoFrame?
     private(set) var presentedFrame: LiveVideoFrame?
     var onPresented: ((Int, Int, UInt64) -> Void)?
@@ -51,9 +53,18 @@ final class LiveVideoView: UIView {
     }
 
     func submit(_ frame: LiveVideoFrame) {
+        guard !holding else { return }
         pending = frame
         presentNext()
     }
+
+    func hold() {
+        holding = true
+        presentationGeneration &+= 1
+        pending = nil
+    }
+
+    func resume() { holding = false }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -61,7 +72,7 @@ final class LiveVideoView: UIView {
     }
 
     func presentNext() {
-        guard active, !presenting, window?.windowScene?.activationState == .foregroundActive,
+        guard active, !holding, !presenting, window?.windowScene?.activationState == .foregroundActive,
               let frame = pending else { return }
         pending = nil
         let width = frame.width
@@ -88,14 +99,15 @@ final class LiveVideoView: UIView {
             }
         }
         let signature = frame.signature
+        let generation = presentationGeneration
         drawable.addPresentedHandler { [weak self] drawable in
             let shown = drawable.presentedTime > 0
             Task { @MainActor [weak self] in
                 guard let self, active else { return }
                 if shown {
                     presentedFrame = frame
-                    onPresented?(width, height, signature)
-                } else {
+                    if generation == presentationGeneration { onPresented?(width, height, signature) }
+                } else if generation == presentationGeneration, !holding {
                     // Core Animation may skip the first drawable while installing the layer.
                     // A still desktop sends no more pictures. Retry locally with the newest one.
                     pending = pending ?? frame

@@ -67,6 +67,7 @@ final class LivePadStatus {
         var resumeCount = 0
         var challenge: ChallengeDiagnostics?
         var receivedFrames = 0
+        var videoMode: String?
         var bluetoothControl: LiveBluetoothTraffic?
         var bluetoothStage: String?
         var bluetoothInkPreviewRoundTripMs: Int?

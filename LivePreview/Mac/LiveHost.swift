@@ -92,8 +92,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var peerGeneration: UUID?
     private var capture: LiveDisplayCapture?
     private var captureStart: Task<Void, Never>?
-    private var frameTask: Task<Void, Never>?
-    private var frameFeed: AsyncStream<Data>.Continuation?
+    private var offeredFirstPicture = false
+    private var frozenGrantWatch: Task<Void, Never>?
     private var pausedDisplayWatch: Task<Void, Never>?
     private var state = "idle"
     private var connectionPhase = "idle"
@@ -613,7 +613,9 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if type == 7 {
                 do {
                     if let message = try LiveDisplayControl.decode(data) { try receiveDisplay(message) }
-                    else { _ = onStudioControl?(data, peer) }
+                    else if let control = LiveVideoControl.read(data, epoch: activeDisplayEpoch), control.kind == .request {
+                        setVideoMode(control.mode, epoch: control.epoch)
+                    } else { _ = onStudioControl?(data, peer) }
                 } catch { finish("The iPad sent an invalid control.", failed: true) }
                 return
             }
@@ -690,40 +692,57 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         let handle = doc.descriptor.id
-        let overlay = overlays[handle] ?? LiveMacInk(screen: screen, visible: annotationsVisible)
-        overlays[handle] = overlay
-        overlay.show(doc.drawing)
+        if frozenGrantWatch == nil {
+            let overlay = overlays[handle] ?? LiveMacInk(screen: screen, visible: annotationsVisible)
+            overlays[handle] = overlay
+            overlay.show(doc.drawing)
+        }
         let source = LiveDisplayCapture()
         capture = source
-        let (packets, writer) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        frameFeed = writer
-        frameTask = Task { [weak self] in
-            for await packet in packets {
-                guard let self, current == id, peerGeneration == generation,
-                      documents.acceptsInk(epoch: epoch), !Task.isCancelled else { break }
-                if state != "live", doc.grant.authorizedScreen() == nil {
+        offeredFirstPicture = false
+        let publish: @MainActor @Sendable (Data, @escaping @Sendable () -> Void) -> Void = {
+            [weak self, weak source] packet, drained in
+            guard let self, let source, capture === source, current == id, peerGeneration == generation,
+                  documents.acceptsInk(epoch: epoch) else { return }
+            let first = !offeredFirstPicture
+            if first {
+                guard doc.grant.authorizedScreen() != nil else {
                     displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
                     return
                 }
-                peer.sendLatest(type: 1, data: LiveDisplayPacket.wrap(packet, epoch: epoch))
-                frames += 1
-                if state != "live" {
-                    setState("live", "Sharing \(doc.grant.name) with your iPad.")
-                    onStudioDisplayChange?(handle, peer)
-                } else { writeReport() }
+                offeredFirstPicture = true
+                // Ordered before the first new picture, including after a freeze. Older tablets
+                // ignore this optional control and receive the usual independent H.264 picture.
+                publishVideoMode(.live, epoch: epoch)
+                frozenGrantWatch?.cancel()
+                frozenGrantWatch = nil
             }
+            peer.sendPicture(LiveDisplayPacket.wrap(packet, epoch: epoch), whenDrained: drained)
+            frames += 1
+            if first {
+                let newlyActive = state != "live"
+                setState("live", "Sharing \(doc.grant.name) with your iPad.")
+                if newlyActive { onStudioDisplayChange?(handle, peer) }
+            } else { writeReport() }
         }
-        capturePhase = "starting"
-        setState("starting", "Starting \(doc.grant.name)…")
-        let fail: @MainActor @Sendable (String) -> Void = { [weak self] reason in
-            guard let self, current == id, peerGeneration == generation, documents.epoch == epoch else { return }
+        if frozenGrantWatch == nil {
+            capturePhase = "starting"
+            setState("starting", "Starting \(doc.grant.name)…")
+        } else {
+            capturePhase = "resuming"
+            setState("live", "Resuming video from \(doc.grant.name)…")
+        }
+        let fail: @MainActor @Sendable (String) -> Void = { [weak self, weak source] reason in
+            guard let self, let source, capture === source, current == id, peerGeneration == generation,
+                  documents.epoch == epoch else { return }
             if doc.grant.authorizedScreen() == nil {
                 displayChanged(Notification(name: NSApplication.didChangeScreenParametersNotification))
             } else { finish(reason, failed: true) }
         }
-        let phaseChanged: @Sendable (LiveCapturePhase) -> Void = { [weak self] phase in
+        let phaseChanged: @Sendable (LiveCapturePhase) -> Void = { [weak self, weak source] phase in
             Task { @MainActor in
-                guard let self, self.current == id, self.peerGeneration == generation, self.documents.epoch == epoch else { return }
+                guard let self, let source, self.capture === source, self.current == id,
+                      self.peerGeneration == generation, self.documents.epoch == epoch else { return }
                 self.capturePhase = phase.rawValue
                 self.writeReport(force: true)
             }
@@ -732,10 +751,39 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self, current == id, peerGeneration == generation, documents.epoch == epoch, !Task.isCancelled else { return }
             do {
                 try await source.start(displayID: doc.grant.id, bluetooth: activeRoute == .bluetooth,
-                    onFrame: { writer.yield($0) }, onFailure: { reason in
+                    onFrame: { packet, drained in Task { @MainActor in publish(packet, drained) } }, onFailure: { reason in
                     Task { @MainActor in fail(reason) }
                 }, onPhase: phaseChanged)
             } catch { fail(String(describing: error)) }
+        }
+    }
+
+    private func publishVideoMode(_ mode: LiveVideoMode, epoch: UUID) {
+        let control = LiveVideoControl(kind: .state, epoch: epoch, mode: mode)
+        if let bytes = try? JSONEncoder().encode(control) { link?.sendControl(bytes) }
+    }
+
+    private func setVideoMode(_ mode: LiveVideoMode, epoch: UUID) {
+        guard state == "live", documents.acceptsInk(epoch: epoch) else { return }
+        switch mode {
+        case .frozen:
+            guard frozenGrantWatch == nil, let capture, offeredFirstPicture else { return }
+            do {
+                frozenGrantWatch = try capture.watchFrozenGrant { [weak self] reason in
+                    guard let self, documents.epoch == epoch, frozenGrantWatch != nil else { return }
+                    finish(reason, failed: true)
+                }
+            } catch {
+                finish(error.localizedDescription, failed: true)
+                return
+            }
+            stopVideoProducer()
+            capturePhase = "frozen"
+            setState("live", "Video frozen on iPad. Drawing is still live.")
+            publishVideoMode(.frozen, epoch: epoch)
+        case .live:
+            guard frozenGrantWatch != nil, capture == nil else { return }
+            startMedia(epoch: epoch)
         }
     }
 
@@ -776,19 +824,22 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Fence the producer, consumer and peer callbacks before scheduling native stream teardown.
     private func stopMedia() {
-        link?.discardWaitingSnapshot()
+        frozenGrantWatch?.cancel()
+        frozenGrantWatch = nil
+        stopVideoProducer()
         if let drawing = documents.active?.drawing { activeOverlay?.show(drawing) }
         onStudioDisplayChange?(nil, nil)
+        capturePhase = "idle"
+    }
+
+    private func stopVideoProducer() {
+        link?.discardWaitingSnapshot()
         captureStart?.cancel()
         captureStart = nil
         capture?.revoke()
         if let capture { Task { await capture.stop() } }
         capture = nil
-        frameFeed?.finish()
-        frameFeed = nil
-        frameTask?.cancel()
-        frameTask = nil
-        capturePhase = "idle"
+        offeredFirstPicture = false
     }
 
     private func detachPeer() -> LiveLink? {
