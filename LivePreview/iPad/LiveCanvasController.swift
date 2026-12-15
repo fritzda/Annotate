@@ -9,6 +9,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     private let statusLabel = UILabel()
     private let displayButton = UIButton(type: .system)
     let settingsButton = UIButton(type: .system)
+    private lazy var settingsSize = [
+        settingsButton.widthAnchor.constraint(equalToConstant: 44),
+        settingsButton.heightAnchor.constraint(equalToConstant: 44)
+    ]
     private let statusBar = UIStackView()
     private let routeLabel = UILabel()
     private let videoButton = UIButton(type: .system)
@@ -105,6 +109,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     }
 
     func positionSettings(in toolbar: StudioToolbarContents?) {
+        let size = toolbar == nil ? 44 : StudioToolbarContents.targetSize(in: traitCollection)
+        for constraint in settingsSize where constraint.constant != size { constraint.constant = size }
         let destination = toolbar ?? statusBar
         guard settingsButton.superview !== destination else { return }
         (settingsButton.superview as? UIStackView)?.removeArrangedSubview(settingsButton)
@@ -165,7 +171,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
         statusBar.spacing = 5
         statusBar.alignment = .center
-        for button in [displayButton, videoButton, settingsButton, connectionButton] {
+        NSLayoutConstraint.activate(settingsSize)
+        for button in [displayButton, videoButton, connectionButton] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             let width = button === displayButton ? button.widthAnchor.constraint(equalToConstant: 44)
                                                  : button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)

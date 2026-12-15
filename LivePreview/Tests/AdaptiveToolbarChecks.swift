@@ -33,10 +33,21 @@ enum AdaptiveToolbarChecks {
                 }
             }
         }
+        controller.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        controller.view.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        controller.updateTraitsIfNeeded()
+        controller.view.updateTraitsIfNeeded()
+        for item in measure(controller, size: CGSize(width: 940, height: 780)) {
+            precondition(item.bounds.width >= 44 && item.bounds.height >= 44)
+        }
+        controller.traitOverrides.preferredContentSizeCategory = .large
+        controller.view.traitOverrides.preferredContentSizeCategory = .large
+        controller.updateTraitsIfNeeded()
+        controller.view.updateTraitsIfNeeded()
         checkToolAccess(controller)
         checkNativePopoverAnchors(controller)
         checkLongPalette(defaults: defaults, key: paletteKey)
-        print("PASS all edges and eight window lengths, fixed touch targets, grouped variants, mini toolbar, command and custom-palette access")
+        print("PASS all edges and eight window lengths, compact tools and swatches, accessibility-sized touch targets, grouped variants, mini toolbar, command and custom-palette access")
     }
 
     private static func checkNativePopoverAnchors(_ controller: LiveCanvasController) {
@@ -94,10 +105,20 @@ enum AdaptiveToolbarChecks {
             }
         }
         let mounted = controls(in: studio.toolbar)
+        let accessible = controller.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        if !accessible {
+            let horizontal = studio.toolbarEdge.horizontal
+            precondition((horizontal ? scroll.bounds.height : scroll.bounds.width) == 38)
+            let length = horizontal ? scroll.bounds.width : scroll.bounds.height
+            let available = horizontal ? box.width : box.height
+            if available > 250 { precondition(length <= available * 0.78) }
+        }
         var ends: [CGFloat] = []
         for button in mounted {
             let rect = button.convert(button.bounds, to: scroll)
-            precondition(rect.width >= 44 && rect.height >= 44 && scroll.bounds.contains(rect),
+            let isInk = button.isDescendant(of: studio.feature(StudioInkPalettes.self)!.toolbarGroup())
+            let expected: CGFloat = accessible ? 44 : isInk ? 28 : 34
+            precondition(rect.width == expected && rect.height == expected && scroll.bounds.contains(rect),
                          "\(button.accessibilityLabel ?? "Unnamed control") at \(rect) exceeds \(scroll.bounds)")
             let horizontal = studio.toolbarEdge.horizontal
             let start = horizontal ? rect.minX : rect.minY
