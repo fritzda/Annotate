@@ -87,6 +87,22 @@ enum TrackpadChecks {
         let scroll = displayPointer.events(.scroll, at: point, dx: -8, dy: 12).first!
         precondition(scroll.type == .scrollWheel && scroll.location == point)
         precondition(scroll.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 12 && scroll.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == -8)
+        // A slow two-finger swipe travels a point per four samples. Quartz takes whole pixel deltas.
+        var slow = TrackpadPair(left, right)
+        var deliveredPixels: Int64 = 0
+        for step in 28...68 {
+            let y = CGFloat(step) / 4
+            if case let .scroll(dx, dy) = slow.update(CGPoint(x: left.x, y: left.y + y),
+                                                       CGPoint(x: right.x, y: right.y + y), rotation: true) {
+                let event = displayPointer.events(.scroll, at: point, dx: dx, dy: dy).first!
+                deliveredPixels += event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+            }
+        }
+        precondition(deliveredPixels == 17, "Subpixel motion was rounded away during a slow scroll")
+        var stationary = TrackpadPair(left, right)
+        let leftHalf = CGPoint(x: left.x, y: left.y + 7.5), rightHalf = CGPoint(x: right.x, y: right.y + 7.5)
+        precondition(stationary.update(leftHalf, rightHalf, rotation: true) == .scroll(0, 8))
+        precondition(stationary.update(leftHalf, rightHalf, rotation: true) == nil, "Resting fingers emitted wheel motion")
         precondition(displayPointer.events(.dragBegin, at: point).first?.type == .leftMouseDown)
         let end = CGPoint(x: 40, y: 55)
         precondition(displayPointer.events(.dragMove, at: end).first?.type == .leftMouseDragged)

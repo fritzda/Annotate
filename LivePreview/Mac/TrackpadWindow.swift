@@ -77,6 +77,7 @@ final class TrackpadWindow {
         switch input.action {
         case .move:
             CGWarpMouseCursorPosition(point)
+            postMouse(.mouseMoved, at: point, count: 0)
         case .click, .secondary, .doubleClick:
             let secondary = input.action == .secondary
             let count = input.action == .doubleClick ? 2 : 1
@@ -213,7 +214,7 @@ enum TrackpadEvents {
         let local = CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y)
         guard let event = NSEvent.mouseEvent(with: type, location: local, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window), context: nil,
-                eventNumber: 0, clickCount: count, pressure: type == .leftMouseUp || type == .rightMouseUp ? 0 : 1)?.cgEvent else { return nil }
+                eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown || type == .rightMouseDown || type == .leftMouseDragged ? 1 : 0)?.cgEvent else { return nil }
         return address(event, point: point, window: window)
     }
 

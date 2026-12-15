@@ -21,10 +21,18 @@ final class TrackpadDisplay: TrackpadTarget {
     private let bounds: CGRect
     private var pointer = TrackpadDisplayPointer()
     private var appCommands: TrackpadWindow?
+    private let hitTest: @MainActor (CGPoint) -> Bool
+    private let warp: @MainActor (CGPoint) -> Void
+    private let post: @MainActor (CGEvent) -> Void
 
-    init(name: String, bounds: CGRect) {
+    init(name: String, bounds: CGRect, hitTest: @escaping @MainActor (CGPoint) -> Bool = ordinaryHit,
+         warp: @escaping @MainActor (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) },
+         post: @escaping @MainActor (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) }) {
         self.name = name
         self.bounds = bounds
+        self.hitTest = hitTest
+        self.warp = warp
+        self.post = post
     }
 
     var focused: Bool { NSApp.modalWindow == nil }
@@ -38,10 +46,10 @@ final class TrackpadDisplay: TrackpadTarget {
     func permits(_ action: TrackpadAction, at point: CGPoint) -> Bool {
         guard bounds.contains(point) else { return false }
         if action == .move { return true }
-        return ordinaryHit(at: point)
+        return hitTest(point)
     }
 
-    private func ordinaryHit(at point: CGPoint) -> Bool {
+    private static func ordinaryHit(at point: CGPoint) -> Bool {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.10)
         var hit: AXUIElement?
@@ -74,15 +82,15 @@ final class TrackpadDisplay: TrackpadTarget {
         case .cancel: release()
         default:
             // Quartz scroll records have no target window. The local display grant authorizes this exact global point.
-            CGWarpMouseCursorPosition(point)
-            if input.action == .move, !ordinaryHit(at: point) { return }
-            for event in pointer.events(input.action, at: point, dx: input.dx, dy: input.dy) { event.post(tap: .cgSessionEventTap) }
+            warp(point)
+            if input.action == .move, !hitTest(point) { return }
+            for event in pointer.events(input.action, at: point, dx: input.dx, dy: input.dy) { post(event) }
         }
     }
 
     func release() {
         let up = pointer.events(.cancel, at: .zero)
-        if CGPreflightPostEventAccess() { up.first?.post(tap: .cgSessionEventTap) }
+        if CGPreflightPostEventAccess(), let event = up.first { post(event) }
         appCommands = nil
     }
 }

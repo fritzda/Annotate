@@ -13,6 +13,8 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     private let hover = UIHoverGestureRecognizer()
     private let pencil = UIPencilInteraction()
     private var grant: TrackpadGrant?
+    private var accessStatus: TrackpadAccessStatus = .off
+    private var requestedEpoch: UUID?
     private var epoch: UUID?
     private var sequence: UInt64 = 0
     private var activeTool: LiveStudioTool?
@@ -44,13 +46,22 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
 
     func receive(_ command: LiveStudioCommand) -> Bool {
         guard command.kind == "studio.trackpadGrant" else { return false }
+        var allowed: TrackpadGrant?
+        if command.flag == true, let data = command.payload, data.count <= 1024,
+           let decoded = try? JSONDecoder().decode(TrackpadGrant.self, from: data),
+           !decoded.app.isEmpty, decoded.app.utf8.count <= 512 {
+            allowed = decoded
+        }
+        // A Mac-side checkbox and an iPad request can cross. Preserve input sequence and any held button.
+        if let allowed, epoch == command.epoch, grant?.id == allowed.id { return true }
         invalidateTouches()
-        grant = nil
-        if command.flag == true, let data = command.payload, data.count <= 256,
-           let allowed = try? JSONDecoder().decode(TrackpadGrant.self, from: data), allowed.app.utf8.count <= 100 {
-            grant = allowed
+        grant = allowed
+        accessStatus = .off
+        if command.flag == false, let data = command.payload, data.count <= 64 {
+            accessStatus = (try? JSONDecoder().decode(TrackpadAccessStatus.self, from: data)) ?? .off
         }
         epoch = command.epoch
+        requestedEpoch = command.epoch
         sequence = 0
         studio.refresh()
         return true
@@ -63,13 +74,23 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         if !sameEpoch || activeTool != studio.tool || isAlways != always.value || !enabled && recognizer.isEnabled {
             invalidateTouches()
         }
-        if !sameEpoch { grant = nil; epoch = studio.controller.activeDisplayEpoch }
+        if !sameEpoch {
+            grant = nil
+            accessStatus = .off
+            requestedEpoch = nil
+            epoch = studio.controller.activeDisplayEpoch
+        }
+        if studio.ready, studio.showsDesktop, let epoch, grant == nil, requestedEpoch != epoch,
+           studio.tool == .cursor || always.value && !isAlways {
+            requestedEpoch = epoch
+            studio.send("trackpadRequest")
+        }
         activeTool = studio.tool
         isAlways = always.value
         let cursor = studio.tool == .cursor
         if cursor {
             let message = studio.showsDesktop
-                ? (grant.map { "Cursor · " + $0.app } ?? "On the Mac, enable “Allow iPad cursor on this display”")
+                ? (grant.map { "Cursor · " + $0.app } ?? accessStatus.guidance)
                 : "Choose Live Mac Display to use the cursor"
             studio.controller.showCursorStatus(message)
         } else if wasCursor { studio.controller.showCursorStatus(nil) }
@@ -108,6 +129,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     }
 
     var controlledApp: String? { grant?.app }
+    var accessGuidance: String { accessStatus.guidance }
     var gesturesWhileDrawing: Bool {
         get { always.value }
         set {
@@ -169,14 +191,13 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
     }
 
     private func send(_ action: TrackpadAction, at point: CGPoint, id: UUID = UUID(), dx: Double = 0, dy: Double = 0) {
-        guard studio.ready, let grant, epoch == studio.controller.activeDisplayEpoch,
-              let bounds = recognizer.view?.bounds, bounds.width > 0, bounds.height > 0,
-              point.x.isFinite, point.y.isFinite else { return }
-        let u = max(0, min(1, (point.x - bounds.minX) / bounds.width))
-        let v = max(0, min(1, (point.y - bounds.minY) / bounds.height))
+        guard studio.ready, let grant, let epoch, epoch == studio.controller.activeDisplayEpoch,
+              let bounds = recognizer.view?.bounds,
+              let input = TrackpadInput(action: action, at: point, in: bounds, grant: grant.id, gesture: id,
+                                        sequence: sequence + 1, dx: dx, dy: dy),
+              let bytes = try? JSONEncoder().encode(input) else { return }
         if action == .move || action == .click { lastPointer = (point, CACurrentMediaTime()) }
-        sequence += 1
-        let input = TrackpadInput(grant: grant.id, gesture: id, sequence: sequence, action: action, u: u, v: v, dx: dx, dy: dy)
-        if let data = try? JSONEncoder().encode(input) { studio.send("trackpad", payload: data) }
+        sequence = input.sequence
+        studio.send("trackpad", payload: bytes)
     }
 }
