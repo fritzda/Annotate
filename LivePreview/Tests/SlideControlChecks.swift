@@ -30,6 +30,7 @@ enum SlideControlChecks {
         try checkGooglePlayers()
         checkNativePlayers()
         checkCommands()
+        try checkHostPlayback()
         print("PASS slide grant, epoch, replay and rate bounds; Google Slides URLs and focused player controls; native player windows and document-addressed previous/next Apple events")
     }
 
@@ -113,6 +114,30 @@ enum SlideControlChecks {
         precondition(SlidePlayer.unsafeFocus(role: "AXGroup", subrole: "AXSecureTextField", editable: false))
         precondition(SlidePlayer.unsafeFocus(role: "AXGroup", subrole: "", editable: true))
         precondition(!SlidePlayer.unsafeFocus(role: "AXWebArea", subrole: "", editable: false))
+    }
+
+    private static func checkHostPlayback() throws {
+        let show = NativeSlideShow.object("pSSw", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
+        for (active, handoff, position, accepts) in [(true, false, 0, true), (false, false, 2, false),
+                                                     (false, true, 0, false), (false, true, 2, true)] {
+            var askedPosition = false
+            do {
+                try NativeSlideShow.verifyPowerPointPlayback(show, namedHandoff: handoff) { term, object in
+                    if term == "Actv" {
+                        precondition(object.data == show.data)
+                        return NSAppleEventDescriptor(boolean: active)
+                    }
+                    precondition(term == "ScSp" && object.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == NativeSlideShow.code("PSSv"))
+                    precondition(object.forKeyword(AEKeyword(keyAEContainer))?.data == show.data)
+                    askedPosition = true
+                    return NSAppleEventDescriptor(int32: Int32(position))
+                }
+                precondition(accepts)
+            } catch let refusal as SlideApprovalFailure {
+                precondition(!accepts && refusal.status == .nativeInactive)
+            }
+            precondition(askedPosition == (!active && handoff))
+        }
     }
 
     private static func checkCommands() {

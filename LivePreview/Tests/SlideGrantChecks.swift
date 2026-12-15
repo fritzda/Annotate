@@ -28,6 +28,7 @@ import AppKit
         var offered = true
         var selections = 0
         var failure: SlideApprovalFailure?
+        var waitForUser = false
         var actions = [SlideDirection]()
         func step(_ direction: SlideDirection) -> SlideAccess { actions.append(direction); return .ready }
     }
@@ -35,6 +36,16 @@ import AppKit
     static func main() throws {
         _ = NSApplication.shared
         precondition(!NSScreen.screens.isEmpty, "Run the slide grant fixture in a logged-in desktop session.")
+        var handoff = SlideActivationAttempt(initial: 10, host: 11, player: 12)
+        precondition(handoff.mayAssist(frontmost: 10))
+        precondition(handoff.takeFrontmostFallback(frontmost: 10))
+        precondition(!handoff.takeFrontmostFallback(frontmost: 10))
+        precondition(handoff.mayAssist(frontmost: 12))
+        precondition(!handoff.mayAssist(frontmost: 99))
+        precondition(!handoff.mayAssist(frontmost: 11))
+        var intervened = SlideActivationAttempt(initial: 11, host: 11, player: 12)
+        precondition(!intervened.mayAssist(frontmost: 99))
+        precondition(!intervened.takeFrontmostFallback(frontmost: 11))
         let frame = CGRect(x: 0, y: 0, width: 1470, height: 956)
         let title = "PowerPoint Slide Show – [Test deck]"
         var row: [String: Any] = [kCGWindowNumber as String: UInt32(41), kCGWindowName as String: title,
@@ -56,9 +67,14 @@ import AppKit
         var picker: NSMenu?
         let feature = StudioMacSlides(studio: studio, directHost: { direct }, permitted: { permitted },
             requestPermission: { permissionRequests += 1 }, capture: { _ in player }, choices: { _ in
-                player.offered ? [SlideApprovalChoice(title: "PowerPoint · Test deck") {
+                player.offered ? [SlideApprovalChoice(title: "PowerPoint · Test deck") { selection in
                     player.selections += 1
                     if let failure = player.failure { throw failure }
+                    if player.waitForUser {
+                        selection.report(.waitingForAudience)
+                        try await Task.sleep(for: .milliseconds(150))
+                        try selection.check()
+                    }
                     return player
                 }] : []
             }, presentChoices: { _, menu in picker = menu })
@@ -116,6 +132,20 @@ import AppKit
             precondition(!String(decoding: wire, as: UTF8.self).contains("Local stage marker."))
         }
         player.failure = nil
+        player.waitForUser = true
+        feature.approvalButton.performClick(nil)
+        let pending = picker!.items.first!
+        NSApp.sendAction(pending.action!, to: pending.target, from: pending)
+        let waitingDeadline = Date(timeIntervalSinceNow: 2)
+        while studio.replies.last?.status == .opening && Date() < waitingDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.015))
+        }
+        precondition(studio.replies.last?.status == .waitingForAudience && studio.replies.last?.grant == nil)
+        _ = feature.receive(LiveStudioCommand(kind: "studio.slideLeave", epoch: epoch))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+        precondition(studio.replies.last?.status == .awaitingMac && studio.replies.last?.grant == nil)
+        request()
+        player.waitForUser = false
         try step(UUID(), 1, .next, epoch: epoch)
         precondition(player.actions.isEmpty && permissionRequests == 0)
         direct = false

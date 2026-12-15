@@ -39,13 +39,11 @@ final class NativeSlideShow {
         guard status == noErr else { throw Failure.authorization }
     }
 
-    static func capture(pid: pid_t, bundle: String, windowTitle: String, frame: CGRect) throws -> NativeSlideShow {
+    static func capture(pid: pid_t, bundle: String, windowTitle: String, frame: CGRect, hostHandoff: Bool = false) throws -> NativeSlideShow {
         let run = Sender(pid: pid)
         if bundle == "com.microsoft.Powerpoint" {
             let showing = object("pSSw", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
-            guard try run.get("Actv", of: showing).booleanValue else {
-                throw SlideApprovalFailure(.nativeInactive, "PowerPoint reported its slide show window inactive.")
-            }
+            try Self.verifyPowerPointPlayback(showing, namedHandoff: hostHandoff && Self.powerPointDeck(in: windowTitle) != nil, get: run.get)
             let deck = property("pptP", of: showing)
             let name = try run.string("pnam", of: deck)
             let path = try run.string("fNam", of: deck)
@@ -68,8 +66,12 @@ final class NativeSlideShow {
               try run.get("Plng").booleanValue else { throw SlideApprovalFailure(.nativeInactive, "Keynote reports no active playback.") }
         let front = object("docu", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
         let id = try run.string("ID  ", of: front)
+        let name = try run.string("pnam", of: front)
+        guard !hostHandoff || Self.sameName(windowTitle, name) else {
+            throw SlideApprovalFailure(.nativeIdentity, "The chosen Keynote window does not identify the playing document.")
+        }
         return NativeSlideShow(.keynote, pid: pid, document: object("docu", form: formUniqueID,
-            key: NSAppleEventDescriptor(string: id)), identity: id, name: try run.string("pnam", of: front))
+            key: NSAppleEventDescriptor(string: id)), identity: id, name: name)
     }
 
     nonisolated static func powerPointDeck(in title: String, player: String = "powerpoint slide show") -> String? {
@@ -90,7 +92,7 @@ final class NativeSlideShow {
         return name(lhs) == name(rhs)
     }
 
-    func step(_ direction: SlideDirection) throws {
+    func step(_ direction: SlideDirection, hostHandoff: Bool = false) throws {
         let run = Sender(pid: pid)
         switch player {
         case .keynote:
@@ -98,8 +100,8 @@ final class NativeSlideShow {
             guard try run.get("Plng").booleanValue, try run.string("ID  ", of: front) == identity else { throw Failure.unavailable }
         case .powerPoint:
             let show = Self.property("pSSw", of: document)
-            guard try run.string("fNam", of: document) == identity,
-                  try run.get("Actv", of: show).booleanValue else { throw Failure.unavailable }
+            guard try run.string("fNam", of: document) == identity else { throw Failure.unavailable }
+            try Self.verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: run.get)
         }
         _ = try run.send(Self.navigation(player, direction, pid: pid, document: document))
     }
@@ -142,6 +144,15 @@ final class NativeSlideShow {
 
     private static func property(_ name: String, of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
         object("prop", form: formPropertyID, key: NSAppleEventDescriptor(typeCode: code(name)), of: parent)
+    }
+
+    static func verifyPowerPointPlayback(_ show: NSAppleEventDescriptor, namedHandoff: Bool,
+                                         get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws {
+        if try get("Actv", show).booleanValue { return }
+        // A show behind the local approval window can lack keyboard activation. PowerPoint's
+        // documented slide show view must still report an actual position in the approved deck.
+        if namedHandoff, try get("ScSp", property("PSSv", of: show)).int32Value > 0 { return }
+        throw SlideApprovalFailure(.nativeInactive, "PowerPoint reported no active playback in the approved slide show view.")
     }
 
     @MainActor private struct Sender {

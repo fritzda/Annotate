@@ -109,20 +109,29 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             report(.awaitingMac)
             pickSlideshow()
         } else {
-            arm(epoch: epoch, display: bounds) { [capture] in try await capture(bounds) }
+            arm(epoch: epoch, display: bounds) { [capture] _ in try await capture(bounds) }
         }
     }
 
-    private func arm(epoch: UUID, display: CGRect, capture: @escaping () async throws -> (any SlideControllingWindow)?) {
+    private func arm(epoch: UUID, display: CGRect, capture: @escaping (SlideLocalSelection) async throws -> (any SlideControllingWindow)?) {
         let attempt = UUID()
         armID = attempt
+        let valid: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return armID == attempt && studio.link != nil && studio.host.cursorDisplayEpoch == epoch && bounds == display
+        }
+        let selection = SlideLocalSelection(initialFrontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            isCurrent: valid, report: { [weak self] status in
+                guard valid() else { return }
+                self?.report(status)
+            })
         arming = Task { [weak self] in
             // Let AppKit dismiss the local menu before restoring the selected window.
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             guard let self else { return }
             guard studio.link != nil, studio.host.cursorDisplayEpoch == epoch, self.bounds == display else { disarm(.resumeVideo); return }
             let captured: (any SlideControllingWindow)?
-            do { captured = try await capture() }
+            do { captured = try await capture(selection) }
             catch {
                 guard armID == attempt else { return }
                 if let failure = error as? SlideApprovalFailure { disarm(failure.status, stage: failure.stage) }
@@ -209,6 +218,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         else {
             approvalButton.title = switch result {
             case .opening: "Opening slideshow · Cancel"
+            case .waitingForAudience: "Bring the chosen slideshow forward · Cancel"
             case .unsupported: "No slideshow on this display · Retry…"
             case .windowMoved: "Slideshow moved · Choose again…"
             case .offscreen: "Switch to the slideshow’s Space · Retry…"
