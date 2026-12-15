@@ -6,7 +6,7 @@ The Mac shares the selected display with a paired iPad over local Wi-Fi, nearby 
 
 The iPad’s Studio rail starts on the left and remembers the edge you choose. Drag its handle to an edge, or tap the handle and choose a position. In a small window, **More tools and actions** keeps every tool available, including the filled and outline shapes and both arrows. Tap the ink swatches to change color or open the palette to edit them.
 
-Tap a tool to select it. Double-tap or hold it to open a picker beside the rail. The pen, highlighter, outline shapes, line and arrows each offer five stroke widths. Rectangles have square or beveled corners. Arrows have open, filled or double-ended tips. For precise width, opacity or hover diameter, open **Settings → General → Detailed Tool Controls**.
+Tap a tool to select it. Double-tap or hold it to open a picker beside the rail. The pen, highlighter, outline shapes, line and arrows each offer five stroke widths. Outline and filled rectangles have rounded corners. Arrows have open, filled or double-ended tips. For precise width, opacity or hover diameter, open **Settings → General → Detailed Tool Controls**.
 
 These native previews show the same sample map and 6 pt red pen. [Earlier toolbar at 7753f09](../docs/design/update-2/studio-rail-before.png) · [Studio rail at 1495ea7](../docs/design/update-2/studio-rail-after.png) · [Full workspace](../docs/design/update-2/studio-workspace.png)
 

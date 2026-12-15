@@ -7,7 +7,6 @@ final class StudioMarkupStyles: LiveStudioFeature {
         var width: Double
         var opacity: Double
         var cursor: Double
-        var corners: LiveRectangleCorners?
         var arrowTip: LiveArrowTip?
 
         static func initial(_ tool: LiveStudioTool) -> Self {
@@ -18,7 +17,6 @@ final class StudioMarkupStyles: LiveStudioFeature {
                                nib: LiveInkNib? = nil, ink: UIColor, in size: CGSize) -> LiveInkStroke {
             LiveInkStroke(points: [start, end], width: CanvasInk.width(width, in: size),
                           color: CanvasInk.color(ink, opacity: opacity), shape: shape, nib: nib,
-                          corners: shape?.isRectangle == true && corners == .beveled ? .beveled : nil,
                           arrowTip: shape == .arrow && arrowTip != .open ? arrowTip : nil)
         }
     }

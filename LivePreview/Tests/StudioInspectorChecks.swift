@@ -108,7 +108,7 @@ private enum StudioInspectorChecks {
             precondition(Set(widths).count == 5 && widths.sorted() == widths)
             precondition(widths.contains(StudioMarkupStyles.Values.initial(tool).width), "The default width must select a preset")
             let shape = studio.shapes[tool]
-            let centerY = Int(pane.preferredSize.height) - 30 - (shape?.isRectangle == true || shape == .arrow ? 44 : 0)
+            let centerY = Int(pane.preferredSize.height) - 30 - (shape == .arrow ? 44 : 0)
             for (ink, rgb): (UIColor, [Int]) in [(.red, [255, 0, 0]), (.black, [0, 0, 0]), (.white, [255, 255, 255])] {
                 studio.setInkColor(ink)
                 for direction in [LayoutDirection.leftToRight, .rightToLeft] {
@@ -182,7 +182,7 @@ private enum StudioInspectorChecks {
         let suite = "annotate.tests.inspectors.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let legacy = Data(#"{"pen":{"width":48,"opacity":0.72,"cursor":19},"marker":{"width":1,"opacity":0.5,"cursor":24}}"#.utf8)
+        let legacy = Data(#"{"pen":{"width":48,"opacity":0.72,"cursor":19},"marker":{"width":1,"opacity":0.5,"cursor":24},"rectangle":{"width":7,"opacity":0.65,"cursor":23,"corners":"beveled"}}"#.utf8)
         defaults.set(legacy, forKey: "annotate.studio.markupStyles")
         let style = StudioMarkupStyles(studio: studio, defaults: defaults)
         for tool in [LiveStudioTool.pen, .marker] {
@@ -202,11 +202,8 @@ private enum StudioInspectorChecks {
         let reopened = StudioMarkupStyles(studio: studio, defaults: defaults)
         precondition(reopened.values(.pen) == style.values(.pen))
         precondition(reopened.values(.marker).opacity == 0.5 && reopened.values(.marker).cursor == 24)
-        precondition(reopened.values(.rectangle) == .initial(.rectangle))
-        precondition(reopened.values(.pen).corners == nil && reopened.values(.pen).arrowTip == nil)
-        for tool in [LiveStudioTool.rectangle, .filledRectangle] {
-            reopened.change(tool, \.corners, to: .beveled)
-        }
+        precondition(reopened.values(.rectangle).width == 7 && reopened.values(.rectangle).opacity == 0.65)
+        precondition(reopened.values(.pen).arrowTip == nil)
         reopened.change(.arrow, \.arrowTip, to: .filled)
         reopened.change(.temporaryArrow, \.arrowTip, to: .double)
         let restored = StudioMarkupStyles(studio: studio, defaults: defaults)
@@ -214,7 +211,7 @@ private enum StudioInspectorChecks {
             let value = restored.values(tool)
             let mark = value.stroke(from: .init(x: 0.1, y: 0.4), to: .init(x: 0.8, y: 0.7), shape: studio.shapes[tool],
                                     ink: .red, in: CGSize(width: 200, height: 100))
-            precondition(mark.corners == (mark.shape?.isRectangle == true ? .beveled : nil))
+            precondition(mark.corners == nil)
             precondition(mark.arrowTip == (tool == .arrow ? .filled : tool == .temporaryArrow ? .double : nil))
             precondition(LiveInk(strokes: [mark]).isValid)
             let epoch = UUID()
@@ -226,7 +223,6 @@ private enum StudioInspectorChecks {
         }
         precondition(studio.tool == .pen && restored.values(.pen) == style.values(.pen))
         restored.change(.arrow, \.arrowTip, to: .open)
-        restored.change(.rectangle, \.corners, to: .square)
         for tool in [LiveStudioTool.arrow, .rectangle] {
             let stroke = restored.values(tool).stroke(from: .init(x: 0, y: 0), to: .init(x: 1, y: 1), shape: studio.shapes[tool],
                                                        ink: .red, in: CGSize(width: 100, height: 80))
@@ -300,10 +296,10 @@ private enum StudioInspectorChecks {
                 return Bitmap(UIImage(data: capture.renderPNG(in: board, desktop: desktop, scale: 1))!.cgImage!)
             }
             box.corners = nil
-            precondition(export(box).redInk(x: 21, y: 21) > 120)
+            let rounded = export(box)
+            precondition(rounded.redInk(x: 21, y: 21) < 5 && rounded.redInk(x: 25, y: 24) > 120)
             box.corners = .beveled
-            let cut = export(box)
-            precondition(cut.redInk(x: 21, y: 21) < 5 && cut.redInk(x: 26, y: 27) > 120)
+            precondition(export(box).data == rounded.data)
             arrow.arrowTip = nil
             let open = export(arrow)
             arrow.arrowTip = .double

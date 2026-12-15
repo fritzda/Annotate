@@ -49,15 +49,18 @@ private enum StudioInkChecks {
         }
         func alpha(_ pixels: [UInt8], _ x: Int, _ y: Int) -> UInt8 { pixels[4 * (100 * y + x) + 3] }
         for shape in ["rectangle", "filledRectangle"] {
-            let legacy = bitmap(styled(shape)!.strokes[0])
-            let square = bitmap(styled(shape, #", "corners":"square""#)!.strokes[0])
-            let chamfer = styled(shape, #", "corners":"beveled""#)!
-            let cut = bitmap(chamfer.strokes[0])
-            precondition(square == legacy && alpha(square, 21, 21) >= 120)
-            precondition(alpha(cut, 21, 21) < 5 && alpha(cut, 26, 27) >= 120,
-                         "A beveled rectangle cuts a straight diagonal across each corner")
-            let encoded = try JSONEncoder().encode(chamfer)
-            precondition(LiveInk.read(encoded) == chamfer)
+            let rounded = bitmap(styled(shape)!.strokes[0])
+            for style in ["square", "beveled"] {
+                let archive = styled(shape, ", \"corners\":\"\(style)\"")!
+                precondition(bitmap(archive.strokes[0]) == rounded, "Archived rectangles use the same curved path")
+                let encoded = try JSONEncoder().encode(archive)
+                precondition(LiveInk.read(encoded) == archive)
+            }
+            if shape == "filledRectangle" {
+                precondition(alpha(rounded, 21, 21) < 5 && alpha(rounded, 25, 24) >= 120)
+            } else {
+                precondition(alpha(rounded, 18, 18) < 5 && alpha(rounded, 23, 23) >= 120)
+            }
         }
         let originalArrow = bitmap(styled("arrow")!.strokes[0])
         precondition(originalArrow == bitmap(styled("arrow", #", "arrowTip":"open""#)!.strokes[0]))
@@ -91,6 +94,6 @@ private enum StudioInkChecks {
             precondition(marker[corner] > 120 && pen[corner] < 4, "Marker and pen need different cap corners")
             precondition((125...130).contains(marker[4 * (100 * 50 + 30) + 3]))
         }
-        print("PASS legacy ink, vector wire validation, chamfered and square rectangles, uniform opacity, reverse drags and open, filled and double arrowheads")
+        print("PASS legacy ink, vector wire validation, uniform rounded rectangles from current and archived drawings, uniform opacity, reverse drags and open, filled and double arrowheads")
     }
 }

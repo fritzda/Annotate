@@ -24,13 +24,9 @@ enum LiveInkRenderer {
             context.setLineCap(stroke.nib == .marker ? .square : .round)
             switch stroke.shape ?? .polyline {
             case .rectangle, .filledRectangle:
-                if stroke.corners == .beveled {
-                    drawBeveledRectangle(bounds, filled: stroke.shape == .filledRectangle, in: context)
-                } else if stroke.shape == .rectangle {
-                    context.stroke(bounds)
-                } else {
-                    context.fill(bounds)
-                }
+                let radius = min(bounds.width, bounds.height) * 0.2
+                context.addPath(CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                context.drawPath(using: stroke.shape == .filledRectangle ? .fill : .stroke)
             case .ellipse: context.strokeEllipse(in: bounds)
             case .filledEllipse: context.fillEllipse(in: bounds)
             case .polyline, .line, .arrow:
@@ -62,22 +58,6 @@ enum LiveInkRenderer {
                 context.strokePath()
             }
         }
-    }
-
-    private static func drawBeveledRectangle(_ rect: CGRect, filled: Bool, in context: CGContext) {
-        let cut = min(rect.width, rect.height) * 0.2
-        context.beginPath()
-        context.addLines(between: [
-            CGPoint(x: rect.minX + cut, y: rect.minY), CGPoint(x: rect.maxX - cut, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY + cut), CGPoint(x: rect.maxX, y: rect.maxY - cut),
-            CGPoint(x: rect.maxX - cut, y: rect.maxY), CGPoint(x: rect.minX + cut, y: rect.maxY),
-            CGPoint(x: rect.minX, y: rect.maxY - cut), CGPoint(x: rect.minX, y: rect.minY + cut)
-        ])
-        context.closePath()
-        context.saveGState()
-        context.setLineJoin(.miter)
-        context.drawPath(using: filled ? .fill : .stroke)
-        context.restoreGState()
     }
 
     private static func headLength(length: CGFloat, width: CGFloat, displayWidth: CGFloat) -> CGFloat {

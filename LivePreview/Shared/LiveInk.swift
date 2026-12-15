@@ -29,6 +29,7 @@ enum LiveInkShape: String, Codable, Sendable, CaseIterable {
 }
 
 enum LiveInkNib: String, Codable, Sendable { case marker }
+/// Archived and older peer strokes can carry this field. Both values render with rounded corners.
 enum LiveRectangleCorners: String, Codable, Sendable, CaseIterable { case square, beveled }
 enum LiveArrowTip: String, Codable, Sendable, CaseIterable { case open, filled, double }
 

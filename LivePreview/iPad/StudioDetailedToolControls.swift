@@ -31,7 +31,7 @@ struct StudioDetailedToolControls: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary) }
                             .accessibilityHidden(true)
-                        StudioShapeStylePicker(styles: styles, tool: tool, shape: shape)
+                        if shape == .arrow { StudioArrowTipPicker(styles: styles, tool: tool) }
                         if tool.hasStrokeWidth {
                             StudioSettingSlider(title: "Stroke width", value: binding(styles, \.width),
                                                 range: StudioMarkupStyles.widthRange(for: tool),

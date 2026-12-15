@@ -7,8 +7,7 @@ struct StudioToolInspector: View {
     let tool: LiveStudioTool
     let showDetails: () -> Void
 
-    private var shape: LiveInkShape? { studio.shapes[tool] }
-    private var hasShapeChoice: Bool { shape?.isRectangle == true || shape == .arrow }
+    private var hasArrowTips: Bool { studio.shapes[tool] == .arrow }
     private var largeType: Bool { studio.controller.traitCollection.preferredContentSizeCategory.isAccessibilityCategory }
     private var headerHeight: CGFloat {
         let traits = studio.controller.traitCollection
@@ -19,7 +18,7 @@ struct StudioToolInspector: View {
     }
 
     var preferredSize: CGSize {
-        CGSize(width: 240, height: 16 + headerHeight + 4 + 44 + (tool.hasStrokeWidth && hasShapeChoice ? 44 : 0))
+        CGSize(width: 240, height: 16 + headerHeight + 4 + 44 + (tool.hasStrokeWidth && hasArrowTips ? 44 : 0))
     }
 
     var body: some View {
@@ -41,8 +40,8 @@ struct StudioToolInspector: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("\(tool.title) stroke width")
                 }
-                if hasShapeChoice {
-                    StudioShapeStylePicker(styles: styles, tool: tool, shape: shape)
+                if hasArrowTips {
+                    StudioArrowTipPicker(styles: styles, tool: tool)
                         .frame(minHeight: 44)
                 } else if !tool.hasStrokeWidth {
                     Button(action: showDetails) {
@@ -103,30 +102,19 @@ struct StudioToolInspector: View {
     }
 }
 
-struct StudioShapeStylePicker: View {
+struct StudioArrowTipPicker: View {
     let styles: StudioMarkupStyles
     let tool: LiveStudioTool
-    let shape: LiveInkShape?
 
     var body: some View {
-        if shape?.isRectangle == true {
-            Picker("Rectangle corners", selection: Binding(get: { styles.values(tool).corners ?? .square },
-                                                          set: { styles.change(tool, \.corners, to: $0) })) {
-                Text("Square").tag(LiveRectangleCorners.square)
-                Text("Beveled").tag(LiveRectangleCorners.beveled)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("studio.rectangleCorners")
-        } else if shape == .arrow {
-            Picker("Arrow tip", selection: Binding(get: { styles.values(tool).arrowTip ?? .open },
-                                                   set: { styles.change(tool, \.arrowTip, to: $0) })) {
-                Text("Open").tag(LiveArrowTip.open)
-                Text("Filled").tag(LiveArrowTip.filled)
-                Text("Double").tag(LiveArrowTip.double)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("studio.arrowTip")
+        Picker("Arrow tip", selection: Binding(get: { styles.values(tool).arrowTip ?? .open },
+                                              set: { styles.change(tool, \.arrowTip, to: $0) })) {
+            Text("Open").tag(LiveArrowTip.open)
+            Text("Filled").tag(LiveArrowTip.filled)
+            Text("Double").tag(LiveArrowTip.double)
         }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("studio.arrowTip")
     }
 }
 
