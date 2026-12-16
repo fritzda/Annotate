@@ -233,6 +233,12 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 #endif
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // AppKit counts a minimized sharing window as visible on a Dock or Finder reopen.
+        reveal()
+        return false
+    }
+
     @objc func reveal() {
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate()
