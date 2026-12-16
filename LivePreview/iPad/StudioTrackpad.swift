@@ -54,6 +54,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
 
     func receive(_ command: LiveStudioCommand) -> Bool {
         guard command.kind == "studio.trackpadGrant" else { return false }
+        guard command.epoch == studio.controller.activeDisplayEpoch else { return true }
         var allowed: TrackpadGrant?
         if command.flag == true, let data = command.payload, data.count <= 1024,
            let decoded = try? JSONDecoder().decode(TrackpadGrant.self, from: data),
@@ -68,12 +69,18 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         if command.flag == false, let data = command.payload, data.count <= 64 {
             accessStatus = (try? JSONDecoder().decode(TrackpadAccessStatus.self, from: data)) ?? .off
         }
-        if command.flag == false, accessStatus == .off || accessStatus == .declined { resumeDrawingGestures = false }
+        let keptOff = accessStatus == .declined || accessStatus == .disabled
+        if command.flag == false, accessStatus == .off || keptOff { resumeDrawingGestures = false }
         epoch = command.epoch
-        requestedEpoch = studio.controller.cursorVideoStatus != nil && accessStatus != .declined ? nil : command.epoch
+        requestedEpoch = studio.controller.cursorVideoStatus != nil && !keptOff ? nil : command.epoch
         sequence = 0
         studio.refresh()
         return true
+    }
+
+    /// Tapping Cursor again retries a lost request. Ordinary layout and video refreshes stay idempotent.
+    func cursorSelected() {
+        if grant == nil { requestedEpoch = nil }
     }
 
     func refresh() {
@@ -85,7 +92,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
         if !sameEpoch || activeTool != studio.tool || isAlways != always.value || !enabled && recognizer.isEnabled {
             invalidateTouches()
         }
-        let lostApproval = !currentPicture && (grant != nil || accessStatus == .awaitingApproval ||
+        let lostApproval = !currentPicture && (grant != nil || accessStatus == .requesting || accessStatus == .awaitingApproval ||
                                                 accessStatus == .accessibility || accessStatus == .resumeVideo)
         if !sameEpoch { resumeDrawingGestures = false }
         else if lostApproval { resumeDrawingGestures = always.value }
@@ -99,7 +106,7 @@ final class StudioTrackpad: NSObject, LiveStudioFeature, UIPencilInteractionDele
            studio.tool == .cursor || always.value && (!isAlways || resumeDrawingGestures) {
             resumeDrawingGestures = false
             requestedEpoch = epoch
-            accessStatus = .awaitingApproval
+            accessStatus = .requesting
             studio.send("trackpadRequest")
         }
         activeTool = studio.tool

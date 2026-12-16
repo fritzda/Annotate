@@ -57,9 +57,13 @@ private enum TrackpadTouchChecks {
         feature.refresh()
         let recognizer = studio.board.gestureRecognizers!.compactMap { $0 as? StudioTrackpadRecognizer }.first!
         precondition(studio.controls.map(\.kind) == ["studio.trackpadRequest"] && !recognizer.isEnabled)
+        precondition(studio.controller.status?.contains(TrackpadAccessStatus.reviewMenuTitle) == false,
+                     "A paired user must not be sent to the Mac menu before the Mac answers")
+        let epoch = studio.controller.activeDisplayEpoch!, encoder = JSONEncoder()
+        let review = try encoder.encode(TrackpadAccessStatus.awaitingApproval)
+        precondition(feature.receive(.init(kind: "studio.trackpadGrant", epoch: epoch, flag: false, payload: review)))
         precondition(studio.controller.status?.contains(TrackpadAccessStatus.reviewMenuTitle) == true)
         precondition(studio.controller.status?.contains("Show Annotate Live") == true)
-        let epoch = studio.controller.activeDisplayEpoch!, encoder = JSONEncoder()
         let waiting = try encoder.encode(TrackpadAccessStatus.accessibility)
         precondition(feature.receive(LiveStudioCommand(kind: "studio.trackpadGrant", epoch: epoch,
                                                        flag: false, payload: waiting)))
@@ -174,7 +178,20 @@ private enum TrackpadTouchChecks {
         studio.tool = .cursor
         feature.refresh()
         precondition(!recognizer.isEnabled && studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 3)
-        print("PASS UIKit cursor and scroll delivery, held-drag handoff, PencilKit gesture arbitration, frozen drawing, fresh-frame approval and Keep Off")
+        let stopped = LiveStudioCommand(kind: "studio.trackpadGrant", epoch: epoch, flag: false)
+        precondition(feature.receive(stopped))
+        feature.cursorSelected()
+        feature.refresh()
+        feature.refresh()
+        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 4,
+                     "One explicit Cursor tap must retry a stopped request even if the tool is already selected")
+        precondition(feature.receive(next) && recognizer.isEnabled)
+        precondition(feature.receive(.init(kind: "studio.trackpadGrant", epoch: UUID(), flag: false)) && recognizer.isEnabled,
+                     "A delayed status for a previous display must not retire a fresh grant")
+        feature.cursorSelected()
+        feature.refresh()
+        precondition(studio.controls.filter { $0.kind == "studio.trackpadRequest" }.count == 4)
+        print("PASS UIKit cursor and scroll delivery, held-drag handoff, PencilKit gesture arbitration, frozen drawing, fresh-frame approval, Keep Off and one-tap retry")
     }
 
     private static func checkHeldCursorHandoff(_ studio: LiveStudioPad, feature: StudioTrackpad,
