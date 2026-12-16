@@ -7,7 +7,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     let canvasColumn = UIStackView()
     private let surface = LiveCanvasSurface()
     private lazy var input = LiveCanvasInput(canvas: surface.canvas)
-    private let statusLabel = UILabel()
+    private let statusView = LiveCanvasStatusView()
     private let displayButton = UIButton(type: .system)
     let settingsButton = UIButton(type: .system)
     private lazy var settingsSize = [
@@ -28,7 +28,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
               authorization != nil, let raw = report?.record.runID,
               let run = UUID(uuidString: raw), let route = connectedRoute else { return nil }
         return LivePadRouteActivity(run: run, route: route, live: link != nil && report?.record.authenticated == true)
-    }, status: { [weak self] message in self?.statusLabel.text = message }, revoked: { [weak self] in
+    }, status: { [weak self] message in self?.statusView.text = message }, revoked: { [weak self] in
         self?.finish(state: "stopped", message: "Mac forgotten", reason: "forgotten")
     }, receive: { [weak self] run, invitation in
         guard let self else { return }
@@ -126,9 +126,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
     }
 
     func showCursorStatus(_ message: String?) {
-        guard displayReady else { return }
-        statusLabel.numberOfLines = message == nil ? 1 : 0
-        statusLabel.text = message ?? liveStatus
+        statusView.showCursorStatus(message, liveStatus: liveStatus, displayReady: displayReady)
     }
 
     func dismissNativePicker() {
@@ -143,14 +141,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         view.tintColor = StudioRailStyle.accent
         view.backgroundColor = StudioRailStyle.graphite
         surface.backgroundColor = StudioRailStyle.matte
-        statusLabel.font = UIFontMetrics(forTextStyle: .subheadline)
-            .scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
-        statusLabel.adjustsFontForContentSizeCategory = true
-        statusLabel.textColor = StudioRailStyle.glyph
-        statusLabel.text = "Waiting for Mac"
-        statusLabel.accessibilityIdentifier = "liveStatus"
-        statusLabel.setContentHuggingPriority(UILayoutPriority(249), for: .horizontal)
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusView.text = "Waiting for Mac"
         displayButton.setImage(UIImage(systemName: "display.2"), for: .normal)
         displayButton.accessibilityLabel = "Choose Mac display"
         displayButton.accessibilityIdentifier = "liveDisplayPicker"
@@ -162,6 +153,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         settingsButton.accessibilityIdentifier = "studio.settings"
         settingsButton.isPointerInteractionEnabled = true
         settingsButton.addAction(UIAction { [weak self] _ in self?.studio?.showSettings() }, for: .touchUpInside)
+        connectionButton.accessibilityIdentifier = "liveConnection"
         connectionButton.addTarget(self, action: #selector(changeConnection), for: .touchUpInside)
         routeLabel.font = .preferredFont(forTextStyle: .caption1)
         routeLabel.adjustsFontForContentSizeCategory = true
@@ -170,7 +162,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         routeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusBar.overrideUserInterfaceStyle = .dark
         statusBar.tintColor = StudioRailStyle.glyph
-        for item in [displayButton, statusLabel, settingsButton, routeLabel, videoButton, connectionButton] {
+        for item in [displayButton, statusView, settingsButton, routeLabel, videoButton, connectionButton] {
             statusBar.addArrangedSubview(item)
         }
         statusBar.spacing = 5
@@ -184,6 +176,8 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             width.isActive = true
         }
         canvasColumn.axis = .vertical
+        // Neighboring views can round fractional heights to different pixels.
+        canvasColumn.spacing = 1
         canvasColumn.addArrangedSubview(surface)
         for item in [statusBar, canvasColumn] {
             view.addSubview(item)
@@ -191,6 +185,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
+            statusView.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, multiplier: 0.2),
             statusBar.topAnchor.constraint(equalTo: safe.topAnchor),
             statusBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
             statusBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
@@ -221,7 +216,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             guard let self, let report, report.record.strokeCount != count else { return }
             report.record.strokeCount = count
             report.save()
-            statusLabel.text = count >= LiveInk.maximumStrokes ? "Stroke limit reached" : liveStatus
+            statusView.text = count >= LiveInk.maximumStrokes ? "Stroke limit reached" : liveStatus
         }
         input.onContact = { [weak self] type in
             guard let self, sessionID != nil, let report else { return }
@@ -299,7 +294,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         report.record.state = "paused"
         report.record.phase = "background"
         report.save(immediately: true)
-        statusLabel.text = "Paused"
+        statusView.text = "Paused"
         updateControls()
         if let deadline = authorization?.pause() { armExpiry(deadline) }
         // When switching during a handshake, finish only the proof and ticket exchange.
@@ -395,7 +390,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             }
             authorization = LivePadResume(invitation)
             connect(invitation, resuming: false)
-        } catch { statusLabel.text = "Couldn’t read the Mac invitation" }
+        } catch { statusView.text = "Couldn’t read the Mac invitation" }
 #else
         if manual { pairing.choose() }
 #endif
@@ -420,13 +415,13 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             LivePadBluetoothTransport.shared.onProgress = { [weak self] stage in
                 guard let self, sessionID == id, let report, !report.record.authenticated, report.record.bluetoothStage != stage else { return }
                 report.record.bluetoothStage = stage
-                if !report.record.authenticated { statusLabel.text = stage }
+                if !report.record.authenticated { statusView.text = stage }
                 report.save(immediately: true)
             }
         }
         report?.record.phase = "authenticating"
         report?.record.authenticated = false
-        statusLabel.text = resuming ? "Reconnecting to Mac…" : "Connecting to Mac…"
+        statusView.text = resuming ? "Reconnecting to Mac…" : "Connecting to Mac…"
         updateControls()
         let peer = LiveLink.connect(invitation: invitation, onReady: { [weak self] connection in
             guard let self, sessionID == id else { connection.stop(); return }
@@ -490,7 +485,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         }
         report?.record.phase = awaitingPauseTicket ? "waitingForPauseTicket" : "waitingForVideo"
         report?.save(immediately: true)
-        if !awaitingPauseTicket { statusLabel.text = "Waiting for video…" }
+        if !awaitingPauseTicket { statusView.text = "Waiting for video…" }
         connection.onResumeInvitation = { [weak self] next in
             guard let self, sessionID == id else { return }
             guard authorization?.accept(next) == true else {
@@ -663,7 +658,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         pendingBaseline = nil
         displayReady = true
         report.record.state = "live"
-        statusLabel.text = liveStatus
+        statusView.text = liveStatus
         surface.canvas.isUserInteractionEnabled = true
         UIApplication.shared.isIdleTimerDisabled = true
         updateControls()
@@ -679,7 +674,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         input.restore(native, strokes: pencil, nativeRevision: ink.nativeRevision)
         onVectorRestore?(ink.strokes.filter { $0.shape != nil })
         report?.record.strokeCount = ink.strokes.count
-        statusLabel.text = liveStatus
+        statusView.text = liveStatus
     }
 
     private func finish(state: String, message: String, reason: String) {
@@ -710,7 +705,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         report?.record.authenticated = false
         report?.record.reason = reason
         report?.save(immediately: true)
-        statusLabel.text = message
+        statusView.text = message
         updateControls()
     }
 
@@ -851,7 +846,7 @@ extension LiveCanvasController {
         input.synchronize(force: true)
         guard let request = selection.request(id) else { return }
         fenceDisplay(previous)
-        statusLabel.text = "Switching display…"
+        statusView.text = "Switching display…"
         updateControls()
         do { link?.sendControl(try request.encode()) }
         catch { finish(state: "failed", message: "Couldn’t switch displays", reason: "displayRequest") }
@@ -865,7 +860,7 @@ extension LiveCanvasController {
                 selection.replaceCatalog(rows)
                 if previous != nil, selection.active == nil {
                     fenceDisplay(previous)
-                    statusLabel.text = "Choose a shared display"
+                    statusView.text = "Choose a shared display"
                 }
                 drawings.keep(Set(rows.map(\.documentID)))
             case let .activate(id, epoch, ink):
@@ -878,19 +873,19 @@ extension LiveCanvasController {
                 selection = next
                 _ = surface.configure(for: row)
                 pendingBaseline = ink
-                statusLabel.text = "Waiting for \(row.name)…"
+                statusView.text = "Waiting for \(row.name)…"
                 let acknowledgement = LiveDisplayControl.acknowledge(display: id, epoch: epoch, wantsFrozen: playback.wantsFrozen)
                 link?.sendControl(try acknowledgement.encode())
             case .suspended:
                 let previous = selection.active
                 selection.suspend()
                 fenceDisplay(previous)
-                statusLabel.text = "Choose a shared display"
+                statusView.text = "Choose a shared display"
             case .awaitSelection(let epoch):
                 let previous = selection.active
                 selection.awaitSelection(epoch: epoch)
                 fenceDisplay(previous)
-                statusLabel.text = "Choose a shared display"
+                statusView.text = "Choose a shared display"
             case .acknowledge, .select: throw ProbeFailure("Unexpected Mac display request.")
             }
             updateControls()
@@ -907,7 +902,7 @@ extension LiveCanvasController {
                 report?.record.phase = "frozen"
             }
             if playback.phase == .waitingForFreshFrame { surface.video?.resume() }
-            if displayReady { statusLabel.text = liveStatus }
+            if displayReady { statusView.text = liveStatus }
             updateControls()
             report?.save(immediately: true)
         } else if let policy = LiveRouteHandoff.policy(in: bytes) {
@@ -957,7 +952,7 @@ extension LiveCanvasController {
         report?.record.authenticated = false
         report?.record.state = "resuming"
         report?.save(immediately: true)
-        statusLabel.text = "Reconnecting to Mac…"
+        statusView.text = "Reconnecting to Mac…"
         updateControls()
         sessionID = nil
         link = nil

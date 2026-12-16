@@ -36,9 +36,17 @@ private enum SlideNavigationLayoutChecks {
                                             width: 1600, height: 1000, rotation: 0)
         try controller.receiveControl(LiveDisplayControl.catalog([display]).encode())
         try controller.receiveControl(LiveDisplayControl.activate(display: display.id, epoch: epoch, ink: .init(strokes: [])).encode())
+        try controller.receiveControl(JSONEncoder().encode(LiveVideoControl(kind: .state, epoch: epoch, mode: .live)))
         studio.surface.showFrozenDrawing()
         studio.canvas.isUserInteractionEnabled = true
         studio.showsDesktop = true
+        let statusView = find("liveStatus", in: root) as! LiveCanvasStatusView
+        let statusLabel = statusView.label
+        let connection = find("liveConnection", in: root) as! UIButton
+        // The synthetic display has no link. Render the connected controls without starting a transport.
+        connection.setTitle("Stop", for: .normal)
+        let displayAndVideo = ["liveDisplayPicker", "liveVideoToggle"].map { find($0, in: root) as! UIButton }
+        for button in displayAndVideo { button.isEnabled = true }
         let originalEdge = studio.toolbarEdge
         defer { studio.setToolbarEdge(originalEdge) }
         let toggle = studio.feature(StudioPresentation.self)!.toolbarButtons()[0]
@@ -76,6 +84,8 @@ private enum SlideNavigationLayoutChecks {
             for edge in LiveToolbarEdge.allCases {
                 studio.setToolbarEdge(edge)
                 studio.select(.pen)
+                statusView.showCursorStatus(nil, liveStatus: display.name, displayReady: true)
+                if category.isAccessibilityCategory { statusLabel.font = statusLabel.font.withSize(42) }
                 layout()
                 let fullSurface = studio.surface.convert(studio.surface.bounds, to: root)
                 let fullBoard = studio.canvas.convert(studio.canvas.bounds, to: root)
@@ -105,11 +115,32 @@ private enum SlideNavigationLayoutChecks {
                         try controller.receiveControl(JSONEncoder().encode(reply))
                         precondition(studio.canvas.superview?.gestureRecognizers?.contains { $0 is StudioTrackpadRecognizer && $0.isEnabled } == true)
                     }
+                    if tool == .cursor, category.isAccessibilityCategory {
+                        // Render the connected cursor status without connecting to a real Mac.
+                        let message = "Cursor · Fixture · Select a drawing tool to annotate"
+                        statusView.showCursorStatus(message, liveStatus: display.name, displayReady: true)
+                        layout()
+                        for button in displayAndVideo {
+                            precondition(!button.isHidden && button.bounds.width >= 44 && root.bounds.contains(button.convert(button.bounds, to: root)))
+                        }
+                        precondition(connection.currentTitle == "Stop" && !connection.isHidden)
+                        precondition(studio.surface.bounds.height >= 240, "The connected status consumed the drawing viewport: \(studio.surface.bounds)")
+                        precondition(root.bounds.contains(strip.convert(strip.bounds, to: root)), "The cursor status pushed the arrows offscreen")
+                        precondition(statusView.isAccessibilityElement && statusView.accessibilityLabel == message && statusView.accessibilityTraits.contains(.staticText))
+                        precondition(statusLabel.font.pointSize == 42 && statusView.bounds.width > 0 && statusView.bounds.width <= 145,
+                                     "Expected a narrow connected status field, got \(statusView.bounds.width) pt")
+                        let overflow = statusView.contentSize.height - statusView.bounds.height
+                        precondition(overflow > 0 && statusView.bounds.height >= statusLabel.font.lineHeight)
+                        if edge == .top {
+                            print("Connected 42 pt cursor at 320 × 620 measured header \(statusView.bounds.size), surface \(studio.surface.bounds.size), scrollable text \(statusView.contentSize.height) pt")
+                        }
+                        statusView.setContentOffset(CGPoint(x: 0, y: overflow), animated: false)
+                        precondition(abs(statusView.contentOffset.y - overflow) < 1, "The end of the status must be reachable")
+                    }
                     layout()
                     checkHits(root, studio, strip, previous, next, events)
                     checkMapping(studio, in: root)
                 }
-                studio.select(.pen)
                 try status(.automation, paired: true)
                 layout()
                 guard let retry = find("studio.retrySlideControl", in: strip) as? UIButton, !retry.isHidden else {
@@ -138,6 +169,9 @@ private enum SlideNavigationLayoutChecks {
                 precondition(studio.surface.bounds.height > 100, "Accessibility guidance consumed the drawing viewport")
                 precondition(!previous.isEnabled && !next.isEnabled)
                 checkHits(root, studio, strip, previous, next, events)
+                studio.select(.pen)
+                statusView.showCursorStatus(nil, liveStatus: display.name, displayReady: true)
+                precondition(statusView.contentOffset == .zero)
                 studio.showsDesktop = false
                 studio.refresh()
                 layout()
