@@ -94,6 +94,7 @@ final class LiveStudioPad: ObservableObject {
             cancelDraft()
         }
         tool = next
+        if next == .cursor { feature(StudioTrackpad.self)?.cursorSelected() }
         if !tool.isPencilKit { controller.dismissNativePicker() }
         applyTool()
         refresh()
