@@ -28,11 +28,35 @@ enum SlideControlChecks {
         session.disarm()
         precondition(!session.accept(SlideStep(grant: grant, sequence: 10, direction: .next), epoch: epoch, now: 11))
         try checkGooglePlayers()
+        checkGooglePositions()
         checkNativePlayers()
         checkCommands()
         try checkHostPlayback()
+        checkNativePositions()
+        await checkPositionWorker()
         try await checkAutomationConsent()
-        print("PASS slide grant, epoch, replay and rate bounds; Google Slides URLs and focused player controls; native player windows and document-addressed previous/next Apple events")
+        print("PASS slide grants, player-scoped Google and native slide positions, bounded observation, and document-addressed navigation")
+    }
+
+    private static func checkPositionWorker() async {
+        let started = AsyncStream<Void>.makeStream()
+        let finish = DispatchSemaphore(value: 0)
+        let oldGrant = Task {
+            await SlidePositionReader.sample {
+                precondition(!Thread.isMainThread, "An unresponsive player must leave the Mac UI responsive")
+                started.continuation.yield()
+                precondition(finish.wait(timeout: .now() + 5) == .success)
+                return "old"
+            }
+        }
+        for await _ in started.stream { break }
+        let overlapping = await SlidePositionReader.sample { preconditionFailure("Do not queue reads from a replaced grant") }
+        precondition(overlapping == nil)
+        oldGrant.cancel()
+        finish.signal()
+        let stale = await oldGrant.value
+        let current = await SlidePositionReader.sample { "current" }
+        precondition(stale == nil && current == "current")
     }
 
     private static func checkAutomationConsent() async throws {
@@ -109,6 +133,26 @@ enum SlideControlChecks {
         precondition(SlidePlayer.browserButton(labels: ["Previous slide", "Next slide"]) == nil)
         precondition(SlidePlayer.isGooglePlayerMarker(["punch-viewer-navbar"]))
         precondition(!SlidePlayer.isGooglePlayerMarker(["Slideshow button", "punch-editor-page"]))
+    }
+
+    private static func checkGooglePositions() {
+        let player = GoogleSlidePage(url: URL(string: "https://docs.google.com/presentation/d/Deck/present?slide=id.launch")!)!
+        let editor = GoogleSlidePage(url: URL(string: "https://docs.google.com/presentation/d/Deck/edit#slide=id.new")!)!
+        func sample(_ selected: [(Int?, Int?)], page: GoogleSlidePage = player, deck: String = "Deck",
+                    role: String = "AXList", classes: [String] = ["punch-viewer-navbar-page"], expanded: Bool? = false) -> String? {
+            page.currentPosition(approvedDeck: deck, pickerRole: role, classes: classes, expanded: expanded, selections: selected)
+        }
+        // The public /present and /pub viewers exposed this closed listbox and selected option.
+        for page in [1, 1, 2, 1] {
+            precondition(sample([(page, 5)]) == String(page), "The audience picker tracks the displayed page on the same launch URL")
+        }
+        precondition(sample([]) == nil && sample([(nil, 5)]) == nil)
+        precondition(sample([(1, 5), (2, 5)]) == nil)
+        precondition(sample([(2, 5)], expanded: true) == nil && sample([(2, 5)], expanded: nil) == nil)
+        precondition(sample([(0, 5)]) == nil && sample([(6, 5)]) == nil && sample([(1, nil)]) == nil)
+        precondition(sample([(1, 5)], deck: "Other") == nil && sample([(2, 5)], page: editor) == nil)
+        precondition(sample([(1, 5)], role: "AXStaticText") == nil && sample([(1, 5)], classes: ["Open the slide picker"]) == nil)
+        precondition(sample([(1, 5)], classes: ["punch-viewer-speakernotes-page-control-panel"]) == nil)
     }
 
     private static func checkNativePlayers() {
@@ -204,6 +248,92 @@ enum SlideControlChecks {
                     precondition(window.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == NativeSlideShow.code("pSSw"))
                     precondition(window.forKeyword(AEKeyword(keyAEContainer))?.data == deck.data)
                 }
+            }
+        }
+    }
+
+    private static func checkNativePositions() {
+        let deck = NativeSlideShow.object("docu", form: formUniqueID, key: NSAppleEventDescriptor(string: "fixture"))
+        let slideOwner = NativeSlideShow.object("pptP", form: formName, key: NSAppleEventDescriptor(string: "displayed slide's deck"))
+        let displayed = NativeSlideShow.object("pSLD", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1), of: slideOwner)
+        func property(_ specifier: NSAppleEventDescriptor, _ code: String) -> NSAppleEventDescriptor? {
+            guard specifier.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == NativeSlideShow.code(code) else { return nil }
+            return specifier.forKeyword(AEKeyword(keyAEContainer))
+        }
+        for player in [NativeSlideShow.Player.keynote, .powerPoint] {
+            var value = NSAppleEventDescriptor(int32: 21)
+            var playing = true, replaced = false, changesDuringRead = false, embedded = false, ownerChanges = false
+            var build: Int32 = 1
+            func sample(hostHandoff: Bool = false) -> String? {
+                var sawPosition = false
+                return try? NativeSlideShow.readPosition(player, document: deck, identity: "fixture", hostHandoff: hostHandoff) { term, owner in
+                    switch (player, term) {
+                    case (.powerPoint, "Actv"):
+                        precondition(property(owner, "pSSw")?.data == deck.data)
+                        return NSAppleEventDescriptor(boolean: playing)
+                    case (.powerPoint, "ScSp"):
+                        // Playback permission behind the host can depend on show position. It is not a page ID.
+                        return NSAppleEventDescriptor(int32: build)
+                    case (.powerPoint, "fNam"):
+                        if owner.data == slideOwner.data {
+                            return NSAppleEventDescriptor(string: embedded || ownerChanges && sawPosition ? "embedded" : "fixture")
+                        }
+                        precondition(property(owner, "pptP").flatMap { property($0, "pSSw") }?.data == deck.data)
+                    case (.keynote, "Plng"):
+                        precondition(owner.descriptorType == typeNull)
+                        return NSAppleEventDescriptor(boolean: playing)
+                    case (.keynote, "ID  "):
+                        precondition(owner.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == NativeSlideShow.code("docu"))
+                        precondition(owner.forKeyword(AEKeyword(keyAEKeyData))?.int32Value == 1)
+                    case (.powerPoint, "pSLD"):
+                        precondition(property(owner, "PSSv").flatMap { property($0, "pSSw") }?.data == deck.data)
+                        return displayed
+                    case (.powerPoint, "SlID"):
+                        precondition(owner.data == displayed.data)
+                        sawPosition = true
+                        return value
+                    case (.keynote, "KSdN"):
+                        precondition(property(owner, "crsl")?.data == deck.data)
+                        sawPosition = true
+                        return value
+                    default: preconditionFailure("Unexpected player property \(term)")
+                    }
+                    return NSAppleEventDescriptor(string: replaced || changesDuringRead && sawPosition ? "other" : "fixture")
+                }
+            }
+            precondition(sample() == "21", "The playing slide in the approved document supplies its position")
+            build = 2
+            precondition(sample() == "21", "An animation/build stays on its slide")
+            value = NSAppleEventDescriptor(int32: 39)
+            precondition(sample() == "39")
+            value = NSAppleEventDescriptor(int32: 21)
+            precondition(sample() == "21", "Going back reports the original slide")
+            replaced = true
+            precondition(sample() == nil, "Slide IDs and numbers repeat across decks")
+            replaced = false
+            changesDuringRead = true
+            precondition(sample() == nil, "Discard a reply if the playing document changed during a read")
+            changesDuringRead = false
+            if player == .powerPoint {
+                embedded = true
+                precondition(sample() == nil, "An embedded slideshow can reuse a slide ID from the approved document")
+                embedded = false
+                ownerChanges = true
+                precondition(sample() == nil, "The displayed slide's own document can change while the same window is playing")
+                ownerChanges = false
+            }
+            playing = false
+            precondition(sample() == nil, "A selected slide in an editor is not a playing slide")
+            if player == .powerPoint {
+                precondition(sample(hostHandoff: true) == "21")
+                build = 3
+                precondition(sample(hostHandoff: true) == "21")
+            }
+            playing = true
+            for invalid in [NSAppleEventDescriptor(int32: 0), NSAppleEventDescriptor(int32: -1),
+                            NSAppleEventDescriptor(boolean: true), NSAppleEventDescriptor(string: "39"), .null()] {
+                value = invalid
+                precondition(sample() == nil, "A missing or malformed player property is unobservable")
             }
         }
     }

@@ -48,12 +48,29 @@ final class SlideAutomationConsent {
     }
 }
 
+/// A slow player can occupy one background read. A replacement grant never queues behind it.
+@MainActor
+enum SlidePositionReader {
+    private static let worker = DispatchQueue(label: "Annotate.SlidePosition", qos: .userInitiated)
+    private static var busy = false
+
+    static func sample(_ read: @escaping @Sendable () -> String?) async -> String? {
+        guard !busy, !Task.isCancelled else { return nil }
+        busy = true
+        defer { busy = false }
+        let result = await withCheckedContinuation { reply in
+            worker.async { reply.resume(returning: read()) }
+        }
+        return Task.isCancelled ? nil : result
+    }
+}
+
 /// Local Apple event commands from the Keynote and PowerPoint scripting dictionaries.
 /// Both the native destination and the document reference are fixed before the iPad receives its grant.
 @MainActor
 final class NativeSlideShow {
     enum Failure: Error, Equatable { case authorization, unavailable, uncertain, system(Int) }
-    enum Player: String { case keynote, powerPoint }
+    enum Player: String, Sendable { case keynote, powerPoint }
     private let player: Player
     private let pid: pid_t
     private let document: NSAppleEventDescriptor
@@ -61,10 +78,10 @@ final class NativeSlideShow {
     let name: String
     private static let consent = SlideAutomationConsent()
 
-    private init(_ player: Player, pid: pid_t, document: NSAppleEventDescriptor, identity: String, name: String) {
+    private init(_ player: Player, pid: pid_t, identity: String, name: String) {
         self.player = player
         self.pid = pid
-        self.document = document
+        document = Self.document(player, identity: identity, name: name)
         self.identity = identity
         self.name = name
     }
@@ -99,8 +116,7 @@ final class NativeSlideShow {
                     throw SlideApprovalFailure(.nativeIdentity, "PowerPoint’s playback window and the selected display geometry differ.")
                 }
             }
-            let byName = object("pptP", form: formName, key: NSAppleEventDescriptor(string: name))
-            return NativeSlideShow(.powerPoint, pid: pid, document: byName, identity: path, name: name)
+            return NativeSlideShow(.powerPoint, pid: pid, identity: path, name: name)
         }
         guard bundle == "com.apple.Keynote" || bundle == "com.apple.iWork.Keynote",
               try run.get("Plng").booleanValue else { throw SlideApprovalFailure(.nativeInactive, "Keynote reports no active playback.") }
@@ -110,8 +126,14 @@ final class NativeSlideShow {
         guard !hostHandoff || Self.sameName(windowTitle, name) else {
             throw SlideApprovalFailure(.nativeIdentity, "The chosen Keynote window does not identify the playing document.")
         }
-        return NativeSlideShow(.keynote, pid: pid, document: object("docu", form: formUniqueID,
-            key: NSAppleEventDescriptor(string: id)), identity: id, name: name)
+        return NativeSlideShow(.keynote, pid: pid, identity: id, name: name)
+    }
+
+    private nonisolated static func document(_ player: Player, identity: String, name: String) -> NSAppleEventDescriptor {
+        switch player {
+        case .keynote: object("docu", form: formUniqueID, key: NSAppleEventDescriptor(string: identity))
+        case .powerPoint: object("pptP", form: formName, key: NSAppleEventDescriptor(string: name))
+        }
     }
 
     nonisolated static func powerPointDeck(in title: String, player: String = "powerpoint slide show") -> String? {
@@ -158,6 +180,48 @@ final class NativeSlideShow {
         return true
     }
 
+    func slidePosition(hostHandoff: Bool) async -> String? {
+        await SlidePositionReader.sample { [player, pid, identity, name] in
+            // Construct descriptors on the sending thread. Only the resulting number leaves it.
+            let document = Self.document(player, identity: identity, name: name)
+            let sender = Sender(pid: pid, timeout: 0.20)
+            return try? Self.readPosition(player, document: document, identity: identity, hostHandoff: hostHandoff, get: sender.get)
+        }
+    }
+
+    nonisolated static func readPosition(_ player: Player, document: NSAppleEventDescriptor, identity: String, hostHandoff: Bool,
+                                         get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws -> String? {
+        let value: NSAppleEventDescriptor
+        switch player {
+        case .keynote:
+            let front = object("docu", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
+            func showingApprovedDeck() throws -> Bool {
+                try get("Plng", .null()).booleanValue && get("ID  ", front).stringValue == identity
+            }
+            guard try showingApprovedDeck() else { return nil }
+            // Keynote's current slide number is meaningful within this playing, fixed-order document.
+            value = try get("KSdN", property("crsl", of: document))
+            guard try showingApprovedDeck() else { return nil }
+        case .powerPoint:
+            let show = property("pSSw", of: document)
+            func showingApprovedDeck() throws -> Bool {
+                try verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: get)
+                return try get("fNam", property("pptP", of: show)).stringValue == identity
+            }
+            guard try showingApprovedDeck() else { return nil }
+            let slide = try get("pSLD", property("PSSv", of: show))
+            // A show window can play an embedded presentation. Its slide IDs belong to that other deck.
+            guard slide.descriptorType == typeObjectSpecifier,
+                  slide.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == code("pSLD"),
+                  let owner = slide.forKeyword(AEKeyword(keyAEContainer)), owner.descriptorType == typeObjectSpecifier,
+                  try get("fNam", owner).stringValue == identity else { return nil }
+            value = try get("SlID", slide)
+            guard try get("fNam", owner).stringValue == identity, try showingApprovedDeck() else { return nil }
+        }
+        guard [typeSInt16, typeSInt32, typeSInt64].contains(value.descriptorType), value.int32Value > 0 else { return nil }
+        return String(value.int32Value)
+    }
+
     static func navigation(_ player: Player, _ direction: SlideDirection, pid: pid_t,
                            document: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
         let next = direction == .next
@@ -176,16 +240,16 @@ final class NativeSlideShow {
         }
     }
 
-    static func code(_ value: String) -> FourCharCode { value.utf8.reduce(0) { ($0 << 8) | UInt32($1) } }
+    nonisolated static func code(_ value: String) -> FourCharCode { value.utf8.reduce(0) { ($0 << 8) | UInt32($1) } }
 
-    private static func event(_ suite: String, _ command: String, pid: pid_t) -> NSAppleEventDescriptor {
+    private nonisolated static func event(_ suite: String, _ command: String, pid: pid_t) -> NSAppleEventDescriptor {
         NSAppleEventDescriptor(eventClass: code(suite), eventID: code(command),
             targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid), returnID: AEReturnID(kAutoGenerateReturnID),
             transactionID: AETransactionID(kAnyTransactionID))
     }
 
-    static func object(_ type: String, form: Int, key: NSAppleEventDescriptor,
-                       of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
+    nonisolated static func object(_ type: String, form: Int, key: NSAppleEventDescriptor,
+                                   of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
         let record = NSAppleEventDescriptor.record()
         record.setDescriptor(NSAppleEventDescriptor(typeCode: code(type)), forKeyword: AEKeyword(keyAEDesiredClass))
         record.setDescriptor(NSAppleEventDescriptor(enumCode: OSType(form)), forKeyword: AEKeyword(keyAEKeyForm))
@@ -194,12 +258,12 @@ final class NativeSlideShow {
         return record.coerce(toDescriptorType: typeObjectSpecifier)!
     }
 
-    private static func property(_ name: String, of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
+    private nonisolated static func property(_ name: String, of parent: NSAppleEventDescriptor = .null()) -> NSAppleEventDescriptor {
         object("prop", form: formPropertyID, key: NSAppleEventDescriptor(typeCode: code(name)), of: parent)
     }
 
-    static func verifyPowerPointPlayback(_ show: NSAppleEventDescriptor, namedHandoff: Bool,
-                                         get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws {
+    nonisolated static func verifyPowerPointPlayback(_ show: NSAppleEventDescriptor, namedHandoff: Bool,
+                                                     get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws {
         if try get("Actv", show).booleanValue { return }
         // A show behind the local approval window can lack keyboard activation. PowerPoint's
         // documented slide show view must still report an actual position in the approved deck.
@@ -207,8 +271,9 @@ final class NativeSlideShow {
         throw SlideApprovalFailure(.nativeInactive, "PowerPoint reported no active playback in the approved slide show view.")
     }
 
-    @MainActor private struct Sender {
+    private struct Sender {
         let pid: pid_t
+        var timeout: TimeInterval = 0.75
         func string(_ name: String, of object: NSAppleEventDescriptor) throws -> String {
             guard let value = try get(name, of: object).stringValue, !value.isEmpty else {
                 throw SlideApprovalFailure(.nativeQuery, "The player returned an empty value for property \(name).")
@@ -235,7 +300,7 @@ final class NativeSlideShow {
             // Never start an app, display a permission dialog or retry a timed-out slide operation.
             let flags = NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent))
             do {
-                let reply = try command.sendEvent(options: [.waitForReply, .neverInteract, flags], timeout: 0.75)
+                let reply = try command.sendEvent(options: [.waitForReply, .neverInteract, flags], timeout: timeout)
                 let status = reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value ?? 0
                 guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
                 return reply

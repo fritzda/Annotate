@@ -7,6 +7,12 @@ protocol SlideControllingWindow: AnyObject {
     func availability(resuming: Bool) -> SlideAvailability
     func allowsForeground(_ pid: pid_t) -> Bool
     func step(_ direction: SlideDirection) -> SlideAccess
+    /// Opaque, local evidence of the displayed slide in this window. Missing evidence preserves ink.
+    func slidePosition() async -> String?
+}
+
+extension SlideControllingWindow {
+    func slidePosition() async -> String? { nil }
 }
 
 enum SlideAvailability {
@@ -99,6 +105,7 @@ final class SlideWindow: SlideControllingWindow {
     private let title: String
     private let web: AXUIElement?
     private let deckID: String?
+    private let googlePosition: GoogleSlidePosition?
     private var native: NativeSlideShow?
     private var permitsPresenterConsole = false
     private var initialHostHandoff = false
@@ -114,6 +121,8 @@ final class SlideWindow: SlideControllingWindow {
         self.title = title
         self.web = web
         deckID = page?.deckID
+        if let web, let page { googlePosition = GoogleSlidePosition(web: web, deck: page.deckID) }
+        else { googlePosition = nil }
     }
 
     static func capture(in display: CGRect) async throws -> SlideWindow? {
@@ -429,6 +438,22 @@ final class SlideWindow: SlideControllingWindow {
         let observed = binding.read(window)
         guard case .ready = stability.check(observed, resuming: false), hasFocus(observed) else { return nil }
         return observed
+    }
+
+    func slidePosition() async -> String? {
+        guard !Task.isCancelled, !running.isTerminated else { return nil }
+        let initial = binding.read(window)
+        guard let frame = initial.visibleFrame, hasFocus(initial) else { return nil }
+        let handoff = hasHostHandoff(initial)
+        let value: String?
+        if let googlePosition { value = await googlePosition.sample() }
+        else if let native { value = await native.slidePosition(hostHandoff: handoff) }
+        else { return nil }
+        guard let value, !Task.isCancelled, !running.isTerminated else { return nil }
+        let final = binding.read(window)
+        guard let endFrame = final.visibleFrame, SlideWindowBinding.sameFrame(frame, endFrame),
+              hasFocus(final), hasHostHandoff(final) == handoff else { return nil }
+        return value
     }
 
     func step(_ direction: SlideDirection) -> SlideAccess {

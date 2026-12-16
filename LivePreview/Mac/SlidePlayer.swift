@@ -31,6 +31,105 @@ struct GoogleSlidePage {
         }
         deckID = String(id)
     }
+
+    static func isPagePicker(role: String, classes: [String]) -> Bool {
+        role == kAXListRole && classes.contains("punch-viewer-navbar-page")
+    }
+
+    /// The closed audience picker reports one selected option even when the launch URL never changes.
+    func currentPosition(approvedDeck: String, pickerRole: String, classes: [String], expanded: Bool?,
+                         selections: [(position: Int?, count: Int?)]) -> String? {
+        guard playerRoute, deckID == approvedDeck, Self.isPagePicker(role: pickerRole, classes: classes),
+              expanded == false, selections.count == 1, let index = selections[0].position, let count = selections[0].count,
+              index > 0, index <= count else { return nil }
+        return String(index)
+    }
+}
+
+/// These retained AX references and the picker cache are used only by SlidePositionReader's serial worker.
+/// Every sample proves that the picker still belongs to the approved audience web area.
+final class GoogleSlidePosition: @unchecked Sendable {
+    private let web: AXUIElement
+    private let deck: String
+    private var picker: AXUIElement?
+
+    init(web: AXUIElement, deck: String) { self.web = web; self.deck = deck }
+
+    @MainActor func sample() async -> String? {
+        await SlidePositionReader.sample { [self] in read() }
+    }
+
+    private func read() -> String? {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+        guard let url = attributes([kAXURLAttribute], of: web)?.first,
+              let url = (url as? URL) ?? (url as? String).flatMap(URL.init(string:)),
+              let page = GoogleSlidePage(url: url), page.playerRoute, page.deckID == deck else { return nil }
+        if let picker, !belongsToWeb(picker, until: deadline) { self.picker = nil }
+        if picker == nil { picker = findPicker(until: deadline) }
+        guard let picker, ContinuousClock.now < deadline,
+              let list = attributes([kAXRoleAttribute, "AXDOMClassList", kAXExpandedAttribute, kAXSelectedChildrenAttribute,
+                                     kAXChildrenAttribute], of: picker),
+              let role = list[0] as? String, let classes = list[1] as? [String],
+              GoogleSlidePage.isPagePicker(role: role, classes: classes) else { self.picker = nil; return nil }
+        // Prefer the list's selected children. Some providers expose selection only on the direct option.
+        let selected = list[3] as? [AXUIElement]
+        guard let options = selected ?? (list[4] as? [AXUIElement]), options.count == 1, ContinuousClock.now < deadline,
+              let option = attributes([kAXParentAttribute, kAXSelectedAttribute, "AXARIAPosInSet", "AXARIASetSize"], of: options[0]),
+              let parent = Self.element(option[0]), CFEqual(parent, picker),
+              option[1] as? Bool != false, selected != nil || option[1] as? Bool == true,
+              belongsToWeb(picker, until: deadline), ContinuousClock.now < deadline,
+              attributes([kAXExpandedAttribute], of: picker)?.first as? Bool == false else { return nil }
+        return page.currentPosition(approvedDeck: deck, pickerRole: role, classes: classes, expanded: list[2] as? Bool,
+                                    selections: [(option[2] as? Int, option[3] as? Int)])
+    }
+
+    private func belongsToWeb(_ picker: AXUIElement, until deadline: ContinuousClock.Instant) -> Bool {
+        var node = picker
+        for _ in 0..<24 {
+            if CFEqual(node, web) { return true }
+            guard ContinuousClock.now < deadline,
+                  let info = attributes([kAXRoleAttribute, "AXDOMClassList", kAXParentAttribute], of: node),
+                  info[0] as? String != "AXWebArea", !Self.isNotes(info[1]),
+                  let parent = Self.element(info[2]) else { return false }
+            node = parent
+        }
+        return false
+    }
+
+    private func findPicker(until deadline: ContinuousClock.Instant) -> AXUIElement? {
+        var queue = [web], next = 0
+        while next < queue.count, next < 200, ContinuousClock.now < deadline {
+            let node = queue[next]
+            next += 1
+            guard let info = attributes([kAXRoleAttribute, "AXDOMClassList", kAXChildrenAttribute], of: node),
+                  let role = info[0] as? String, !Self.isNotes(info[1]) else { continue }
+            if GoogleSlidePage.isPagePicker(role: role, classes: info[1] as? [String] ?? []) { return node }
+            if role == "AXWebArea" && !CFEqual(node, web) { continue }
+            if [kAXStaticTextRole, kAXImageRole, "AXHeading", "AXLink", "AXCanvas"].contains(role) { continue }
+            if let children = info[2] as? [AXUIElement] {
+                // The player's navbar follows the artwork. Inspect its siblings before the slide's content.
+                queue.append(contentsOf: children.reversed().prefix(max(0, 260 - queue.count)))
+            }
+        }
+        return nil
+    }
+
+    private static func isNotes(_ value: AnyObject) -> Bool {
+        (value as? [String])?.contains { $0.lowercased().contains("speakernotes") } == true
+    }
+
+    private static func element(_ value: AnyObject) -> AXUIElement? {
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private func attributes(_ keys: [String], of node: AXUIElement) -> [AnyObject]? {
+        AXUIElementSetMessagingTimeout(node, 0.08)
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &values) == .success,
+              let items = values as? [AnyObject], items.count == keys.count else { return nil }
+        return items
+    }
 }
 
 enum SlidePlayer {
