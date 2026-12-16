@@ -97,6 +97,7 @@ private enum SharingWindowLayoutChecks {
         window.layoutIfNeeded()
         pair.isHidden = true
         forget.isHidden = false
+        cursor.title = "Start cursor on this display"
         allowCursor.isHidden = false
         allowSlides.isHidden = false
         allowCursor.state = .on
@@ -143,6 +144,7 @@ private enum SharingWindowLayoutChecks {
         slide.isHidden = true
         pair.isHidden = false
         forget.isHidden = true
+        cursor.title = "Allow iPad cursor on this display"
         allowCursor.isHidden = true
         allowSlides.isHidden = true
         identity.stringValue = "Choose Pair an iPad to allow pairing for 90 seconds."
