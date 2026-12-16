@@ -21,6 +21,10 @@ The signed Mac and A16 iPad retained their pairing after an in-place update. A n
 
 On the signed build at [7bcbb39](https://github.com/fritzda/Annotate/commit/7bcbb3935c82d03d1acdc6979d466e25861f44dd), the tester operated the PowerPoint slide arrows and Mac cursor from the paired A16 iPad. Both worked while PowerPoint was in front. The tester stayed on the iPad throughout and did not need to reopen the Mac sharing window to approve either control.
 
+### PowerPoint slide clearing
+
+The M4 Mac and A16 iPad shared the selected display over USB. In Presentation mode, the tester drew on slide 1, tapped the iPad’s forward arrow, drew on slide 2, and tapped the back arrow. Both screens cleared automatically on each slide change. The Mac recorded the mark count rising from zero to one and returning to zero twice while the share stayed live. The signed Mac ran the corrected slide reader at [d7db72a](https://github.com/fritzda/Annotate/commit/d7db72a99956cd25c270f02466f49d12e9c4d46b).
+
 ## What remains visible
 
 A nearby observer can detect the generic service on enabled discovery media and correlate it while the current instance is active. Bonjour, Bluetooth and the local network may expose operating-system identifiers independently of Annotate. A compromised or unlocked authorized endpoint can access what the user shares. The review did not independently audit the operating system or certify third-party endpoint security.

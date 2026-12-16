@@ -8,7 +8,7 @@ This baseline uses the vendor’s interactive showcase, support material, US App
 
 The baseline is the paired Annotate Live release at `7fa3ad5`, Padmote for iPad 1.0.6 and Host 1.0.5. The device notes record the controls seen on the A16. [Padmote on the A16](research/PADMOTE_FEATURES.md) · [Vendor showcase](https://padmote.com/#see-it) · [Publisher’s release history](https://apps.apple.com/us/app/padmote/id6760023067)
 
-**Slide clearing.** In the physical PowerPoint check, Padmote cleared the marks on both forward and backward transitions. Returning to a marked slide showed a clean slide. Annotate Live now clears the shared display when it confirms a slide change. [Live presentation controls](../LivePreview/README.md#control-a-slideshow) · [Physical Padmote check](research/PADMOTE_FEATURES.md#ink-on-individual-slides) · [Padmote’s presentation guide](https://padmote.com/answers/draw-on-mac-screen-during-presentation)
+**Slide clearing.** Padmote cleared the marks when the tester advanced in PowerPoint and again when they returned to the first slide. The tester repeated the same sequence with Annotate Live over USB and saw both screens clear automatically in each direction. [Annotate Live paired-device test](release/paired-device-review.md#powerpoint-slide-clearing) · [Physical Padmote check](research/PADMOTE_FEATURES.md#ink-on-individual-slides) · [Padmote’s presentation guide](https://padmote.com/answers/draw-on-mac-screen-during-presentation)
 
 ### Add next
 
