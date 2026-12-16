@@ -46,6 +46,32 @@ enum SlideAccess: String, Codable {
 
     var keepsGrant: Bool { self == .ready || self == .controlsHidden || self == .boundary }
 
+    var canRetry: Bool {
+        switch self {
+        case .unsupported, .focusChanged, .accessibility, .automation, .uncertain, .windowMoved,
+             .offscreen, .activateWindow, .afterConsent, .nativeInactive, .nativeIdentity, .nativeQuery: true
+        default: false
+        }
+    }
+
+    func guidance(forPaired paired: Bool) -> String {
+        guard paired else { return guidance }
+        return switch self {
+        case .awaitingMac: "Start your slideshow on the shared Mac display."
+        case .opening: "Checking the frontmost slideshow. Check the Mac for a permission request."
+        case .unsupported: "Play a PowerPoint, Keynote or Google Slides show on the shared Mac display, then tap Retry."
+        case .stopped: "Slide control is stopped on the Mac. Use its sharing controls to allow it again."
+        case .accessibility: "Allow Annotate Live in Mac Privacy & Security → Accessibility. Return to the slideshow and tap Retry."
+        case .automation: "Allow Annotate Live to control your presentation app in Mac Privacy & Security → Automation. Return to the show and tap Retry."
+        case .afterConsent, .offscreen, .activateWindow, .focusChanged: "Bring the audience slideshow to the front on the shared Mac display, then tap Retry."
+        case .nativeInactive, .nativeIdentity, .windowMoved: "Play the audience slideshow you want on the shared Mac display, then tap Retry."
+        case .nativeQuery: "Close any dialog in the presentation app, return to the running slideshow, then tap Retry."
+        case .uncertain: "The presentation app could not confirm the last step. Check the current slide before tapping Retry."
+        case .resumeVideo: "Resume live video to control slides."
+        default: guidance
+        }
+    }
+
     var guidance: String {
         switch self {
         case .awaitingMac: "In the Mac sharing window, click Allow iPad Slide Control and choose your slideshow."
@@ -76,6 +102,7 @@ enum SlideAccess: String, Codable {
 struct SlideAccessReply: Codable {
     let status: SlideAccess
     var grant: UUID?
+    var paired: Bool?
 
     static func read(_ bytes: Data) -> Self? {
         guard bytes.count <= 128, let reply = try? JSONDecoder().decode(Self.self, from: bytes),

@@ -3,7 +3,7 @@ import Carbon
 
 @main @MainActor
 enum SlideControlChecks {
-    static func main() throws {
+    static func main() async throws {
         let epoch = UUID(), grant = UUID()
         var session = SlideSession()
         let first = SlideStep(grant: grant, sequence: 1, direction: .next)
@@ -31,7 +31,45 @@ enum SlideControlChecks {
         checkNativePlayers()
         checkCommands()
         try checkHostPlayback()
+        try await checkAutomationConsent()
         print("PASS slide grant, epoch, replay and rate bounds; Google Slides URLs and focused player controls; native player windows and document-addressed previous/next Apple events")
+    }
+
+    private static func checkAutomationConsent() async throws {
+        let consent = SlideAutomationConsent()
+        @MainActor final class Settings {
+            var prompts = 0
+            var allowed = false
+            var resultAfterPrompt = false
+            func determine(_ prompt: Bool) async -> OSStatus {
+                if prompt {
+                    prompts += 1
+                    try? await Task.sleep(for: .milliseconds(40))
+                    allowed = resultAfterPrompt
+                }
+                return allowed ? noErr : OSStatus(errAEEventWouldRequireUserConsent)
+            }
+        }
+        let settings = Settings()
+        func allowedToControl(_ bundle: String) async -> Bool {
+            do { try await consent.authorize(bundle, determine: settings.determine); return true }
+            catch { return false }
+        }
+        async let first = allowedToControl("com.microsoft.Powerpoint")
+        async let second = allowedToControl("com.microsoft.Powerpoint")
+        let outcomes = await [first, second]
+        precondition(outcomes == [false, false] && settings.prompts == 1, "Overlapping requests must share a single permission prompt")
+        let again = await allowedToControl("com.microsoft.Powerpoint")
+        precondition(!again && settings.prompts == 1, "Retry must not keep prompting after refusal")
+        settings.allowed = true
+        let restored = await allowedToControl("com.microsoft.Powerpoint")
+        precondition(restored && settings.prompts == 1, "A change in System Settings must take effect without another prompt")
+        settings.allowed = false
+        settings.resultAfterPrompt = true
+        async let keynote = allowedToControl("com.apple.iWork.Keynote")
+        async let concurrentKeynote = allowedToControl("com.apple.iWork.Keynote")
+        let permitted = await [keynote, concurrentKeynote]
+        precondition(permitted == [true, true] && settings.prompts == 2, "Each native presentation app has its own permission")
     }
 
     private static func checkGooglePlayers() throws {

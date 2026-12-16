@@ -4,7 +4,10 @@ import AppKit
     @MainActor final class Host {
         var activeDisplayEpoch: UUID? = UUID()
         var cursorDisplayEpoch: UUID?
-        var activeScreen: NSScreen? { NSScreen.screens.first }
+        var pairedSlidesAllowed: Bool?
+        var pairedControlShareID: UUID?
+        func requestControlAccessibility() {}
+        var activeScreen: NSScreen? { nil }
         init() { cursorDisplayEpoch = activeDisplayEpoch }
     }
     let host = Host()
@@ -23,7 +26,7 @@ import AppKit
 }
 
 @main @MainActor enum SlideGrantChecks {
-    private final class Player: SlideControllingWindow {
+    final class Player: SlideControllingWindow {
         var focused = true
         var offered = true
         var selections = 0
@@ -57,7 +60,7 @@ import AppKit
 
     static func main() throws {
         _ = NSApplication.shared
-        precondition(!NSScreen.screens.isEmpty, "Run the slide grant fixture in a logged-in desktop session.")
+        try PairedSlideGrantChecks.run()
         var handoff = SlideActivationAttempt(initial: 10, host: 11, player: 12)
         precondition(handoff.mayAssist(frontmost: 10))
         precondition(handoff.takeFrontmostFallback(frontmost: 10))
@@ -91,7 +94,8 @@ import AppKit
         var permitted = true, permissionRequests = 0, direct = true
         var picker: NSMenu?
         let feature = StudioMacSlides(studio: studio, directHost: { direct }, permitted: { permitted },
-            requestPermission: { permissionRequests += 1 }, capture: { _ in player }, choices: { _ in
+            requestPermission: { permissionRequests += 1 }, capture: { _ in player }, displayBounds: { frame },
+            workspaceNotifications: NotificationCenter(), choices: { _ in
                 player.offered ? [SlideApprovalChoice(title: "PowerPoint · Test deck") { selection in
                     player.selections += 1
                     if let failure = player.failure { throw failure }
