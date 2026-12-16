@@ -2,12 +2,11 @@ import UIKit
 
 @MainActor final class LiveStudioPad {
     @MainActor final class Controller {
+        let canvasColumn = UIStackView()
         var activeDisplayEpoch: UUID? = UUID()
         var cursorVideoStatus: String?
     }
     let controller = Controller()
-    let surface = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
-    var toolbarEdge = LiveToolbarEdge.left
     var ready = true, showsDesktop = true
     var tool = LiveStudioTool.pen
     var sent = [LiveStudioCommand]()
@@ -18,35 +17,28 @@ import UIKit
 
 @main @MainActor enum SlidePadChecks {
     static func main() throws {
+        try checkPairedRetry()
         let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
         let toggle = slides.toolbarButtons()[0], epoch = studio.controller.activeDisplayEpoch!, grant = UUID()
-        let arrows = studio.surface.subviews.compactMap { $0 as? UIStackView }.first!
-        let previous = arrows.arrangedSubviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Previous slide" }!
-        let next = arrows.arrangedSubviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Next slide" }!
         func approve(_ id: UUID? = nil) throws {
             let data = try JSONEncoder().encode(SlideAccessReply(status: .ready, grant: id ?? grant))
             precondition(slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: data)))
         }
         slides.refresh()
-        precondition(arrows.isHidden)
+        precondition(view("studio.slideControls", in: studio.controller.canvasColumn) == nil)
         toggle.sendActions(for: .touchUpInside)
         slides.refresh()
-        precondition(!arrows.isHidden && !next.isEnabled && studio.sent.map(\.kind) == ["studio.slideRequest"])
-        let guidance = arrows.arrangedSubviews.compactMap { $0 as? UILabel }.first!
+        let arrows = view("studio.slideControls", in: studio.controller.canvasColumn)!
+        let previous = view("studio.previousSlide", in: arrows) as! UIButton
+        let next = view("studio.nextSlide", in: arrows) as! UIButton
+        precondition(!next.isEnabled && studio.sent.map(\.kind) == ["studio.slideRequest"])
+        let guidance = view("studio.slideGuidance", in: arrows) as! UILabel
+        let guidanceRow = guidance.superview!
         for status in [SlideAccess.awaitingMac, .opening, .waitingForAudience, .unsupported, .automation, .windowMoved, .offscreen,
                       .activateWindow, .afterConsent, .nativeInactive, .nativeIdentity, .nativeQuery] {
             let bytes = try JSONEncoder().encode(SlideAccessReply(status: status, grant: nil))
             _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
-            precondition(!guidance.isHidden && guidance.text == status.guidance && !next.isEnabled && !previous.isEnabled)
-        }
-        for edge in LiveToolbarEdge.allCases {
-            studio.toolbarEdge = edge
-            slides.refresh()
-            studio.surface.layoutIfNeeded()
-            for button in [previous, next] {
-                let rect = button.convert(button.bounds, to: studio.surface)
-                precondition(rect.width >= 44 && rect.height >= 44 && studio.surface.bounds.contains(rect))
-            }
+            precondition(!guidanceRow.isHidden && guidance.text == status.guidance && !next.isEnabled && !previous.isEnabled)
         }
         try approve()
         studio.tool = .marker
@@ -63,22 +55,67 @@ import UIKit
         _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: resumable))
         let beforeDisabledTap = studio.sent.count
         next.sendActions(for: .touchUpInside)
-        precondition(!previous.isEnabled && !next.isEnabled && !guidance.isHidden && guidance.text == SlideAccess.waitingForAudience.guidance)
+        precondition(!previous.isEnabled && !next.isEnabled && !guidanceRow.isHidden && guidance.text == SlideAccess.waitingForAudience.guidance)
         precondition(studio.sent.count == beforeDisabledTap)
         let resumed = UUID()
         try approve(resumed)
         previous.sendActions(for: .touchUpInside)
         let restored = studio.sent.last?.payload.flatMap(SlideStep.read)
-        precondition(next.isEnabled && guidance.isHidden && restored?.grant == resumed && restored?.sequence == 1)
+        precondition(next.isEnabled && guidanceRow.isHidden && restored?.grant == resumed && restored?.sequence == 1)
         studio.controller.cursorVideoStatus = "Frozen"
         slides.refresh()
-        precondition(!arrows.isHidden && !next.isEnabled)
+        precondition(arrows.superview != nil && !next.isEnabled)
         studio.controller.cursorVideoStatus = nil
         slides.refresh()
         precondition(!next.isEnabled && studio.sent.last?.kind == "studio.slideRequest")
+        studio.ready = false
+        slides.refresh()
+        precondition(arrows.superview == nil && !next.isEnabled)
+        studio.ready = true
+        slides.refresh()
         try approve()
         toggle.sendActions(for: .touchUpInside)
-        precondition(arrows.isHidden && studio.sent.last?.kind == "studio.slideLeave" && studio.tool == .marker)
-        print("PASS UIKit presentation toggle preserves the selected drawing tool, stages approval once, exposes two 44 pt buttons on all four rail edges and retires frozen grants")
+        precondition(arrows.superview == nil && studio.sent.last?.kind == "studio.slideLeave" && studio.tool == .marker)
+        print("PASS UIKit slide toggle, tool preservation, request and step sequencing, paired retry, and grant expiry")
+    }
+
+    private static func checkPairedRetry() throws {
+        let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
+        let toggle = slides.toolbarButtons()[0], epoch = studio.controller.activeDisplayEpoch!
+        toggle.sendActions(for: .touchUpInside)
+        func status(_ value: String, paired: Bool, epoch: UUID) throws {
+            let bytes = try JSONSerialization.data(withJSONObject: ["status": value, "paired": paired])
+            _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
+        }
+        try status("unsupported", paired: true, epoch: epoch)
+        guard let retry = view("studio.retrySlideControl", in: studio.controller.canvasColumn) as? UIButton, !retry.isHidden else {
+            preconditionFailure("A paired iPad needs a retry action while waiting for a foreground show")
+        }
+        let count = studio.sent.count
+        retry.sendActions(for: .touchUpInside)
+        precondition(studio.sent.count == count + 1 && studio.sent.last?.kind == "studio.slideRequest" && studio.sent.last?.epoch == epoch)
+        retry.sendActions(for: .touchUpInside) // A second tap while the Mac is opening is ignored.
+        for (value, paired) in [("stopped", true), ("unsupported", false)] {
+            try status(value, paired: paired, epoch: epoch)
+            retry.sendActions(for: .touchUpInside)
+        }
+        precondition(studio.sent.count == count + 1)
+        try status("automation", paired: true, epoch: UUID())
+        retry.sendActions(for: .touchUpInside)
+        precondition(studio.sent.count == count + 1, "A reply from a different display enabled retry")
+        try status("automation", paired: true, epoch: epoch)
+        studio.controller.activeDisplayEpoch = UUID()
+        retry.sendActions(for: .touchUpInside)
+        precondition(studio.sent.count == count + 1, "A stale retry sent a request for the next display")
+        studio.controller.activeDisplayEpoch = epoch
+        studio.controller.cursorVideoStatus = "Frozen"
+        slides.refresh()
+        retry.sendActions(for: .touchUpInside)
+        precondition(studio.sent.count == count + 1)
+    }
+
+    private static func view(_ id: String, in parent: UIView) -> UIView? {
+        if parent.accessibilityIdentifier == id { return parent }
+        return parent.subviews.lazy.compactMap { view(id, in: $0) }.first
     }
 }

@@ -1,60 +1,81 @@
 import UIKit
 
-/// Presentation is independent of the selected annotation tool. Only the controls intercept canvas touches.
+/// Slide navigation occupies its own row outside the drawing surface and its gesture recognizers.
 @MainActor
 final class StudioPresentation: LiveStudioFeature {
     private unowned let studio: LiveStudioPad
     private let toggle = UIButton(type: .system)
     private let controls = UIStackView()
+    private let guidanceViewport = UIScrollView()
+    private let arrows = UIStackView()
     private let previous = UIButton(type: .system)
     private let next = UIButton(type: .system)
     private let guidance = UILabel()
-    private var bottom: NSLayoutConstraint!
-    private var leading: NSLayoutConstraint!
-    private var trailing: NSLayoutConstraint!
+    private let retry = UIButton(type: .system)
     private var presenting = false
     private var requestedEpoch: UUID?
     private var grant: UUID?
     private var sequence: UInt64 = 0
     private var status: SlideAccess = .awaitingMac
+    private var paired: Bool?
+    private var live: Bool { studio.ready && studio.showsDesktop && studio.controller.cursorVideoStatus == nil }
+    private var canRetry: Bool {
+        presenting && live && requestedEpoch != nil && requestedEpoch == studio.controller.activeDisplayEpoch &&
+            paired == true && grant == nil && status.canRetry
+    }
 
     init(studio: LiveStudioPad) {
         self.studio = studio
         toggle.accessibilityIdentifier = "studio.presentation"
         toggle.setImage(UIImage(systemName: "play.rectangle"), for: .normal)
         toggle.addAction(UIAction { [weak self] _ in self?.toggleMode() }, for: .touchUpInside)
-        controls.axis = .horizontal
+        controls.accessibilityIdentifier = "studio.slideControls"
+        controls.axis = .vertical
         controls.alignment = .center
         controls.spacing = 4
-        controls.layer.cornerRadius = 12
-        controls.layer.cornerCurve = .continuous
-        controls.layer.borderWidth = 1
-        controls.layer.borderColor = StudioRailStyle.border.cgColor
+        controls.isLayoutMarginsRelativeArrangement = true
+        controls.directionalLayoutMargins = .init(top: 8, leading: 16, bottom: 8, trailing: 16)
         controls.backgroundColor = StudioRailStyle.graphite
-        controls.accessibilityIdentifier = "studio.slideControls"
+        guidance.accessibilityIdentifier = "studio.slideGuidance"
         guidance.font = .preferredFont(forTextStyle: .caption1)
         guidance.adjustsFontForContentSizeCategory = true
         guidance.textColor = StudioRailStyle.glyph
         guidance.textAlignment = .center
         guidance.numberOfLines = 0
-        guidance.preferredMaxLayoutWidth = 275
-        guidance.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        guidance.translatesAutoresizingMaskIntoConstraints = false
+        guidanceViewport.contentInsetAdjustmentBehavior = .never
+        guidanceViewport.showsHorizontalScrollIndicator = false
+        guidanceViewport.addSubview(guidance)
+        controls.addArrangedSubview(guidanceViewport)
+        let content = guidanceViewport.contentLayoutGuide
+        let fitText = guidanceViewport.heightAnchor.constraint(equalTo: guidance.heightAnchor)
+        fitText.priority = UILayoutPriority(749)
+        NSLayoutConstraint.activate([
+            guidanceViewport.widthAnchor.constraint(equalTo: controls.readableContentGuide.widthAnchor),
+            guidance.leadingAnchor.constraint(equalTo: content.leadingAnchor), guidance.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            guidance.topAnchor.constraint(equalTo: content.topAnchor), guidance.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            guidance.widthAnchor.constraint(equalTo: guidanceViewport.frameLayoutGuide.widthAnchor), fitText
+        ])
+        arrows.spacing = 20
+        arrows.alignment = .center
+        controls.addArrangedSubview(arrows)
         configure(previous, direction: .previous)
-        controls.addArrangedSubview(guidance)
         configure(next, direction: .next)
-        controls.translatesAutoresizingMaskIntoConstraints = false
-        studio.surface.addSubview(controls)
-        let safe = studio.surface.safeAreaLayoutGuide
-        bottom = controls.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8)
-        let dock = controls.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8)
-        dock.priority = .defaultHigh
-        leading = controls.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8)
-        trailing = controls.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -8)
-        let center = controls.centerXAnchor.constraint(equalTo: safe.centerXAnchor)
-        center.priority = .defaultHigh
-        NSLayoutConstraint.activate([bottom, dock, leading, trailing, center,
-                                     guidance.widthAnchor.constraint(lessThanOrEqualToConstant: 300)])
-        controls.isHidden = true
+        retry.accessibilityIdentifier = "studio.retrySlideControl"
+        retry.accessibilityLabel = "Retry slide control"
+        retry.setTitle("Retry", for: .normal)
+        retry.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+        retry.titleLabel?.adjustsFontForContentSizeCategory = true
+        retry.tintColor = StudioRailStyle.mint
+        retry.isPointerInteractionEnabled = true
+        retry.setContentCompressionResistancePriority(.required, for: .horizontal)
+        retry.addAction(UIAction { [weak self] _ in self?.retryRequest() }, for: .touchUpInside)
+        arrows.addArrangedSubview(retry)
+        for size in [retry.widthAnchor, retry.heightAnchor] {
+            let target = size.constraint(greaterThanOrEqualToConstant: 44)
+            target.priority = UILayoutPriority(999)
+            target.isActive = true
+        }
     }
 
     func toolbarButtons() -> [UIButton] { [toggle] }
@@ -68,7 +89,10 @@ final class StudioPresentation: LiveStudioFeature {
         button.tintColor = StudioRailStyle.mint
         button.isPointerInteractionEnabled = true
         button.addAction(UIAction { [weak self] _ in self?.step(direction) }, for: .touchUpInside)
-        controls.addArrangedSubview(button)
+        button.backgroundColor = StudioRailStyle.selection
+        button.layer.cornerRadius = 8
+        button.layer.cornerCurve = .continuous
+        arrows.addArrangedSubview(button)
         NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 48), button.heightAnchor.constraint(equalToConstant: 48)])
     }
 
@@ -89,6 +113,7 @@ final class StudioPresentation: LiveStudioFeature {
         if grant != reply.grant { sequence = 0 }
         grant = reply.grant
         status = reply.status
+        paired = reply.paired == true
         refresh()
         return true
     }
@@ -98,12 +123,15 @@ final class StudioPresentation: LiveStudioFeature {
         toggle.accessibilityValue = presenting ? "On" : "Off"
         toggle.isSelected = presenting
         toggle.tintColor = presenting ? StudioRailStyle.mint : StudioRailStyle.glyph
-        controls.isHidden = !studio.ready || !presenting
-        bottom.constant = studio.toolbarEdge == .bottom ? -60 : -8
-        leading.constant = studio.toolbarEdge == .left ? 60 : 8
-        trailing.constant = studio.toolbarEdge == .right ? -60 : -8
+        if studio.ready, presenting, controls.superview == nil {
+            let column = studio.controller.canvasColumn
+            column.addArrangedSubview(controls)
+            // Long accessibility-sized instructions scroll while the arrows and drawing area stay available.
+            guidanceViewport.heightAnchor.constraint(lessThanOrEqualTo: column.heightAnchor, multiplier: 1 / 3).isActive = true
+        } else if !studio.ready || !presenting {
+            controls.removeFromSuperview()
+        }
         let epoch = studio.controller.activeDisplayEpoch
-        let live = studio.ready && studio.controller.cursorVideoStatus == nil && studio.showsDesktop
         if requestedEpoch != epoch || !live {
             if let requestedEpoch, requestedEpoch == epoch, !studio.showsDesktop { studio.send("slideLeave") }
             resetGrant()
@@ -115,10 +143,12 @@ final class StudioPresentation: LiveStudioFeature {
         let canStep = live && grant != nil && requestedEpoch == epoch
         previous.isEnabled = canStep
         next.isEnabled = canStep
-        guidance.isHidden = canStep && status == .ready
+        guidanceViewport.isHidden = canStep && status == .ready
+        retry.isHidden = !canRetry
         if !studio.showsDesktop { guidance.text = "Choose Live Mac Display to control slides." }
-        else if !live { guidance.text = SlideAccess.resumeVideo.guidance }
-        else { guidance.text = status.guidance }
+        else if !live { guidance.text = "Resume live video to control slides." }
+        else if let paired { guidance.text = status.guidance(forPaired: paired) }
+        else { guidance.text = "Requesting slide control…" }
     }
 
     private func resetGrant() {
@@ -126,10 +156,18 @@ final class StudioPresentation: LiveStudioFeature {
         grant = nil
         sequence = 0
         status = .awaitingMac
+        paired = nil
+    }
+
+    private func retryRequest() {
+        guard canRetry else { return }
+        status = .opening
+        refresh()
+        studio.send("slideRequest")
     }
 
     private func step(_ direction: SlideDirection) {
-        guard presenting, studio.ready, studio.showsDesktop, studio.controller.cursorVideoStatus == nil,
+        guard presenting, live,
               requestedEpoch == studio.controller.activeDisplayEpoch, let grant, sequence < .max else { return }
         sequence += 1
         let input = SlideStep(grant: grant, sequence: sequence, direction: direction)

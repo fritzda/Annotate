@@ -97,7 +97,7 @@ enum AdaptiveToolbarChecks {
         scroll.isHidden = false
         controller.view.setNeedsLayout()
         controller.view.layoutIfNeeded()
-        let box = studio.surface.frame
+        let box = studio.surface.convert(studio.surface.bounds, to: scroll.superview)
         precondition(box.contains(scroll.frame), "Dock outside the canvas at \(size), \(studio.toolbarEdge)")
         precondition(scroll.contentSize.width <= scroll.bounds.width + 0.5 && scroll.contentSize.height <= scroll.bounds.height + 0.5,
                      "Required toolbar controls overflow the window at \(size), \(studio.toolbarEdge)")

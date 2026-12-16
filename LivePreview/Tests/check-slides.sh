@@ -23,6 +23,7 @@ xcrun swiftc "$@" -sdk "$sdk" -target "$(uname -m)-apple-ios17.0-macabi" -Fsyste
     "$base/Shared/LiveToolbarEdge.swift" "$base/iPad/LiveStudioTool.swift" "$base/Shared/StudioChrome.swift" "$base/iPad/StudioRailStyle.swift" \
     "$base/iPad/StudioPresentation.swift" "$base/Tests/SlidePadChecks.swift" -o "$app/MacOS/SlidePadChecks"
 "$app/MacOS/SlidePadChecks"
+sh "$base/Tests/check-slide-navigation.sh" "$out"
 xcrun swiftc "$@" "$base/Mac/NativeSlideShow.swift" "$base/Mac/SlidePlayer.swift" "$base/Tests/SlideControlChecks.swift" -o "$out/SlideControlChecks"
 "$out/SlideControlChecks"
 xcrun swiftc "$@" "$base/Shared/LiveInk.swift" "$base/Shared/LiveStudioCommand.swift" "$base/Shared/LiveTrackpad.swift" \

@@ -4,6 +4,7 @@ import UIKit
 
 @MainActor
 final class LiveCanvasController: UIViewController, PKToolPickerObserver {
+    let canvasColumn = UIStackView()
     private let surface = LiveCanvasSurface()
     private lazy var input = LiveCanvasInput(canvas: surface.canvas)
     private let statusLabel = UILabel()
@@ -182,7 +183,9 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             width.priority = UILayoutPriority(999)
             width.isActive = true
         }
-        for item in [statusBar, surface] {
+        canvasColumn.axis = .vertical
+        canvasColumn.addArrangedSubview(surface)
+        for item in [statusBar, canvasColumn] {
             view.addSubview(item)
             item.translatesAutoresizingMaskIntoConstraints = false
         }
@@ -191,10 +194,10 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
             statusBar.topAnchor.constraint(equalTo: safe.topAnchor),
             statusBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
             statusBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
-            surface.topAnchor.constraint(equalTo: statusBar.bottomAnchor),
-            surface.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            surface.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            surface.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+            canvasColumn.topAnchor.constraint(equalTo: statusBar.bottomAnchor),
+            canvasColumn.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            canvasColumn.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            canvasColumn.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
         ])
         picker.stateAutosaveName = nil
         picker.showsDrawingPolicyControls = false
@@ -274,7 +277,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         studio?.touchView.cancelContact()
         routeCandidate.cancel()
         obscured = true
-        surface.isHidden = true
+        canvasColumn.isHidden = true
         picker.setVisible(false, forFirstResponder: surface.canvas)
         // Commit the opaque background before UIKit takes the scene's app-switcher snapshot.
         CATransaction.flush()
@@ -311,7 +314,7 @@ final class LiveCanvasController: UIViewController, PKToolPickerObserver {
         inBackground = false
         endBackgroundWork()
         obscured = false
-        surface.isHidden = false
+        canvasColumn.isHidden = false
         guard UIApplication.shared.isProtectedDataAvailable else { locked(); return }
         pairing.foreground()
         if authorization?.hasExpired() == true { expired(); return }
