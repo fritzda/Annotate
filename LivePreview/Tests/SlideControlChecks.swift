@@ -34,6 +34,7 @@ enum SlideControlChecks {
         try checkHostPlayback()
         checkNativePositions()
         checkPowerPointAudienceLayout()
+        checkPowerPointBoundObservation()
         await checkPositionWorker()
         try await checkAutomationConsent()
         print("PASS slide grants, player-scoped Google and native slide positions, bounded observation, and document-addressed navigation")
@@ -293,7 +294,11 @@ enum SlideControlChecks {
                         if owner.data == slideOwner.data {
                             return NSAppleEventDescriptor(string: embedded || ownerChanges && sawPosition ? "embedded" : "fixture")
                         }
-                        precondition(property(owner, "pptP").flatMap { property($0, "pSSw") }?.data == deck.data)
+                        if owner.data != deck.data {
+                            let firstShow = property(owner, "pptP")
+                            precondition(firstShow?.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == NativeSlideShow.code("pSSw"))
+                            precondition(firstShow?.forKeyword(AEKeyword(keyAEKeyData))?.int32Value == 1)
+                        }
                     case (.keynote, "Plng"):
                         precondition(owner.descriptorType == typeNull)
                         return NSAppleEventDescriptor(boolean: playing)
@@ -318,9 +323,8 @@ enum SlideControlChecks {
                     return NSAppleEventDescriptor(string: replaced || changesDuringRead && sawPosition ? "other" : "fixture")
                 }
                 if let layoutOrdinal {
-                    let valid = try? NativeSlideShow.confirmsPowerPointOrdinal(layoutOrdinal, document: deck, identity: "fixture",
-                                                                              hostHandoff: hostHandoff, get: get)
-                    return valid == true ? String(layoutOrdinal) : nil
+                    return NativeSlideShow.powerPointPosition(NativeSlidePositionSource(), document: deck, identity: "fixture",
+                                                              hostHandoff: hostHandoff, audienceOrdinal: { layoutOrdinal }, get: get)?.position
                 }
                 return try? NativeSlideShow.readPosition(player, document: deck, identity: "fixture", hostHandoff: hostHandoff, get: get)
             }
@@ -343,7 +347,7 @@ enum SlideControlChecks {
                 precondition(sample(layoutOrdinal: 2) == "2" && sample() == nil)
                 noSlideReference = false
                 malformedReference = true
-                precondition(sample(layoutOrdinal: 2) == nil)
+                precondition(sample(layoutOrdinal: 2) == "2" && sample() == nil, "An opaque scripting reference does not override a bound AX ordinal")
                 malformedReference = false
                 embedded = true
                 precondition(sample() == nil && sample(layoutOrdinal: 2) == nil, "An embedded slideshow can reuse the approved deck's numbers")
@@ -404,5 +408,77 @@ enum SlideControlChecks {
         precondition(choose(nil, "256") == nil && choose("2", "880") == "2" && choose("1", "256") == "1")
         source = NativeSlidePositionSource()
         precondition(choose(nil, "256") == "256" && choose("1", nil) == nil && choose("2", "880") == "880")
+    }
+
+    private static func checkPowerPointBoundObservation() {
+        // The physical .ppsx had slide IDs 256/257. Its approved layout area showed ordinals 1/2/1.
+        let pinned = NativeSlideShow.object("pptP", form: formName, key: NSAppleEventDescriptor(string: "fixture.ppsx"))
+        let slideOwner = NativeSlideShow.object("pptP", form: formName, key: NSAppleEventDescriptor(string: "displayed-owner"))
+        let slide = NativeSlideShow.object("pSLD", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1), of: slideOwner)
+        var layout: Int32? = 1, position: Int32? = 1
+        var automation = false, pinnedPath = "fixture", firstShowPath = "fixture", slidePath: String?, stale = false
+        var malformedFirstShowPath = false
+        var source = NativeSlidePositionSource()
+        func sample() -> String? {
+            var reads = 0
+            let observation = NativeSlideShow.powerPointPosition(source, document: pinned, identity: "fixture", hostHandoff: false) {
+                reads += 1
+                return stale && reads > 1 ? 2 : layout
+            } get: { term, owner in
+                guard automation else { throw NativeSlideShow.Failure.uncertain }
+                if term == "fNam" {
+                    if owner.data == pinned.data { return NSAppleEventDescriptor(string: pinnedPath) }
+                    if owner.data == slideOwner.data, let slidePath { return NSAppleEventDescriptor(string: slidePath) }
+                    let show = owner.forKeyword(AEKeyword(keyAEContainer))
+                    if owner.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == NativeSlideShow.code("pptP"),
+                       show?.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == NativeSlideShow.code("pSSw"),
+                       show?.forKeyword(AEKeyword(keyAEKeyData))?.int32Value == 1 {
+                        return malformedFirstShowPath ? NSAppleEventDescriptor(int32: 8) : NSAppleEventDescriptor(string: firstShowPath)
+                    }
+                    throw NativeSlideShow.Failure.system(-1728)
+                }
+                if term == "Actv" { return NSAppleEventDescriptor(boolean: true) }
+                if term == "ScSp", let position { return NSAppleEventDescriptor(int32: position) }
+                if term == "pSLD", slidePath != nil { return slide }
+                throw NativeSlideShow.Failure.system(-1728)
+            }
+            return source.accept(observation)
+        }
+        precondition(sample() == "1", "A bound audience label remains evidence when optional Apple events time out")
+        layout = 0
+        precondition(sample() == nil, "No physical slide has a zero ordinal")
+        layout = 2
+        precondition(sample() == "2")
+        layout = 1
+        precondition(sample() == "1")
+        stale = true
+        precondition(sample() == nil, "The same physical layout ordinal must bracket the read")
+        stale = false
+        automation = true
+        position = 2
+        precondition(sample() == nil, "Two known, disagreeing positions cannot clear ink")
+        position = 1
+        precondition(sample() == "1", "Speculative nested getters are unnecessary for a bound ordinal")
+        malformedFirstShowPath = true
+        precondition(sample() == "1", "A coerced integer cannot identify a foreign document")
+        malformedFirstShowPath = false
+        for sourceOfConflict in 0...2 {
+            pinnedPath = sourceOfConflict == 0 ? "other" : "fixture"
+            firstShowPath = sourceOfConflict == 1 ? "other" : "fixture"
+            slidePath = sourceOfConflict == 2 ? "embedded" : nil
+            precondition(sample() == nil)
+        }
+        pinnedPath = "fixture"
+        firstShowPath = "fixture"
+        slidePath = nil
+        layout = nil
+        precondition(sample() == nil, "A grant that selected the layout keeps that source")
+        source = NativeSlidePositionSource()
+        precondition(sample() == "1", "A verified active show supplies its own position when the audience label is absent")
+        position = 2
+        precondition(sample() == "2")
+        automation = false
+        layout = 1
+        precondition(sample() == nil, "A grant using the show position keeps its source through an outage")
     }
 }

@@ -67,13 +67,14 @@ enum SlidePositionReader {
 
 /// Slide IDs and audience page numbers use different numbering. Pin the first proven source to this show.
 struct NativeSlidePositionSource: Sendable {
-    enum Kind: Sendable { case layout, scripted }
+    enum Kind: Sendable { case layout, scripted, showPosition }
     struct Sample: Sendable { let kind: Kind; let position: String }
     private var selected: Kind?
 
-    func read(layout: () -> String?, scripted: () -> String?) -> Sample? {
-        if selected != .scripted, let page = layout() { return Sample(kind: .layout, position: page) }
-        if selected != .layout, let id = scripted() { return Sample(kind: .scripted, position: id) }
+    func read(layout: () -> String?, scripted: () -> String?, showPosition: () -> String? = { nil }) -> Sample? {
+        if (selected == nil || selected == .layout), let page = layout() { return Sample(kind: .layout, position: page) }
+        if (selected == nil || selected == .scripted), let id = scripted() { return Sample(kind: .scripted, position: id) }
+        if (selected == nil || selected == .showPosition), let index = showPosition() { return Sample(kind: .showPosition, position: index) }
         return nil
     }
 
@@ -206,39 +207,52 @@ final class NativeSlideShow {
             // Construct descriptors on the sending thread. Only the resulting number leaves it.
             let document = Self.document(player, identity: identity, name: name)
             let sender = Sender(pid: pid, timeout: 0.20)
-            return source.read {
-                guard player == .powerPoint, let ordinal = audienceOrdinal(),
-                      (try? Self.confirmsPowerPointOrdinal(ordinal, document: document, identity: identity,
-                                                           hostHandoff: hostHandoff, get: sender.get)) == true,
-                      audienceOrdinal() == ordinal else { return nil }
-                return String(ordinal)
-            } scripted: {
-                try? Self.readPosition(player, document: document, identity: identity, hostHandoff: hostHandoff, get: sender.get)
+            if player == .powerPoint {
+                return Self.powerPointPosition(source, document: document, identity: identity, hostHandoff: hostHandoff,
+                                               audienceOrdinal: audienceOrdinal, get: sender.get)
             }
+            return source.read(layout: { nil }, scripted: {
+                try? Self.readPosition(player, document: document, identity: identity, hostHandoff: hostHandoff, get: sender.get)
+            })
         }
         return positionSource.accept(result)
     }
 
-    nonisolated static func confirmsPowerPointOrdinal(_ ordinal: Int32, document: NSAppleEventDescriptor, identity: String,
-                                                      hostHandoff: Bool, get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws -> Bool {
+    nonisolated static func powerPointPosition(_ source: NativeSlidePositionSource, document: NSAppleEventDescriptor, identity: String,
+                                               hostHandoff: Bool, audienceOrdinal: () -> Int32?,
+                                               get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) -> NativeSlidePositionSource.Sample? {
+        let layout = audienceOrdinal()
+        guard layout.map({ $0 > 0 }) != false else { return nil }
         let show = property("pSSw", of: document), view = property("PSSv", of: show)
-        guard ordinal > 0, try approvedPowerPointShow(show, identity: identity, hostHandoff: hostHandoff, get: get) else { return false }
-        // The Mac fixture exposes this number on its focused layout area and in its document-addressed show view.
-        guard try positiveInteger(get("ScSp", view)) == ordinal else { return false }
-        if let slide = try? get("pSLD", view), slide.descriptorType != typeNull {
-            guard slide.descriptorType == typeObjectSpecifier,
-                  slide.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == code("pSLD") else { return false }
-            if let owner = slide.forKeyword(AEKeyword(keyAEContainer)), owner.descriptorType != typeNull {
-                guard owner.descriptorType == typeObjectSpecifier, try get("fNam", owner).stringValue == identity else { return false }
-            }
+        func path(_ owner: NSAppleEventDescriptor) -> String? {
+            guard let reply = try? get("fNam", owner),
+                  [typeUnicodeText, typeUTF8Text, typeUTF16ExternalRepresentation, typeChar, typeCString, typePString].contains(reply.descriptorType),
+                  let name = reply.stringValue, !name.isEmpty else { return nil }
+            return name
         }
-        return try approvedPowerPointShow(show, identity: identity, hostHandoff: hostHandoff, get: get)
-    }
-
-    private nonisolated static func approvedPowerPointShow(_ show: NSAppleEventDescriptor, identity: String, hostHandoff: Bool,
-                                                          get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws -> Bool {
-        try verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: get)
-        return try get("fNam", property("pptP", of: show)).stringValue == identity
+        // Use the exact paths that worked for the initial capture and for document-addressed navigation.
+        let firstShow = object("pSSw", form: formAbsolutePosition, key: NSAppleEventDescriptor(int32: 1))
+        let before = path(document), playingDeck = path(property("pptP", of: firstShow))
+        guard before.map({ $0 == identity }) != false, playingDeck.map({ $0 == identity }) != false else { return nil }
+        let active = (try? get("Actv", show)).flatMap { result -> Bool? in
+            [typeBoolean, typeTrue, typeFalse].contains(result.descriptorType) ? result.booleanValue : nil
+        }
+        guard active != false || hostHandoff else { return nil }
+        let position = (try? get("ScSp", view)).flatMap(positiveInteger)
+        // The shape of the returned object specifier varies between providers. A positively identified foreign owner is a veto.
+        if let slide = try? get("pSLD", view), slide.descriptorType == typeObjectSpecifier,
+           slide.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == code("pSLD"),
+           let owner = slide.forKeyword(AEKeyword(keyAEContainer)), owner.descriptorType == typeObjectSpecifier,
+           let actual = path(owner), actual != identity { return nil }
+        let after = path(document)
+        guard after.map({ $0 == identity }) != false, layout == audienceOrdinal() else { return nil }
+        if let layout, let position, layout != position { return nil }
+        return source.read(layout: { layout.map(String.init) }, scripted: {
+            try? readPosition(.powerPoint, document: document, identity: identity, hostHandoff: hostHandoff, get: get)
+        }, showPosition: {
+            guard before == identity, after == identity, active == true || hostHandoff else { return nil }
+            return position.map(String.init)
+        })
     }
 
     nonisolated static func readPosition(_ player: Player, document: NSAppleEventDescriptor, identity: String, hostHandoff: Bool,
@@ -257,7 +271,8 @@ final class NativeSlideShow {
         case .powerPoint:
             let show = property("pSSw", of: document)
             func showingApprovedDeck() throws -> Bool {
-                try approvedPowerPointShow(show, identity: identity, hostHandoff: hostHandoff, get: get)
+                try verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: get)
+                return try get("fNam", document).stringValue == identity
             }
             guard try showingApprovedDeck() else { return nil }
             let slide = try get("pSLD", property("PSSv", of: show))
