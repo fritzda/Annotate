@@ -27,6 +27,13 @@ final class LiveStudioMac {
     private var slides: StudioMacSlides? { features.compactMap { $0 as? StudioMacSlides }.first }
     var slideControl: NSButton? { slides?.approvalButton }
 
+    func pairedAccessChanged(_ control: PairedControl) {
+        switch control {
+        case .cursor: trackpad?.pairedAccessChanged()
+        case .slides: slides?.pairedAccessChanged()
+        }
+    }
+
     func controlVideoChanged() {
         trackpad?.displayChanged()
         slides?.displayChanged()

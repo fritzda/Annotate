@@ -8,14 +8,23 @@ final class LiveMacPairing: NSObject {
     var onReveal: (() -> Void)?
     var onForget: (() -> Void)?
     var onRequest: ((LivePairRequest) -> LivePairOffer)?
-    private(set) var peer: LivePairRecord?
+    var onControlChange: ((PairedControl) -> Void)?
+    private(set) var peer: LivePairRecord? {
+        didSet {
+            if peer != oldValue { controlSettings = peer.map { PairedControlSettings(peer: $0, defaults: controlDefaults) } }
+        }
+    }
     private let store: any LivePairStoring
+    private let controlDefaults: UserDefaults
+    private var controlSettings: PairedControlSettings?
     private let makeWirelessListener: (NWParameters) throws -> NWListener
     private let status = NSTextField(wrappingLabelWithString: "Choose Pair an iPad to allow pairing for 90 seconds.")
     private let routeStatus = NSTextField(wrappingLabelWithString: "")
     private let pair = NSButton()
     private let cancel = NSButton()
     private let forget = NSButton()
+    private let allowCursor = NSButton(checkboxWithTitle: "Allow cursor", target: nil, action: nil)
+    private let allowSlides = NSButton(checkboxWithTitle: "Allow slide control", target: nil, action: nil)
     private weak var forgetSheet: NSWindow?
     private var listener: NWListener?
     private let cable = LiveMacCableTransport()
@@ -35,9 +44,10 @@ final class LiveMacPairing: NSObject {
     private var outbound: Task<Void, Never>?
     private var canUseStore = false
 
-    init(store: any LivePairStoring = LivePairKeychain(),
+    init(store: any LivePairStoring = LivePairKeychain(), controlDefaults: UserDefaults = .standard,
          makeWirelessListener: @escaping (NWParameters) throws -> NWListener = { try NWListener(using: $0) }) {
         self.store = store
+        self.controlDefaults = controlDefaults
         self.makeWirelessListener = makeWirelessListener
         super.init()
         for (button, title, action) in [(pair, "Pair an iPad", #selector(pairButton)),
@@ -54,7 +64,17 @@ final class LiveMacPairing: NSObject {
         controls.alignment = .leading
         controls.distribution = .fill
         controls.spacing = 8
-        let buttons = NSStackView(views: [pair, cancel, forget])
+        for (button, id, help) in [(allowCursor, "pairing.allowCursor", "Let the paired iPad control the pointer on the shared display."),
+                                   (allowSlides, "pairing.allowSlides", "Let the paired iPad control the frontmost slideshow on the shared display.")] {
+            button.target = self
+            button.action = #selector(changeControl(_:))
+            button.contentTintColor = StudioChrome.mint
+            button.identifier = NSUserInterfaceItemIdentifier(id)
+            button.setAccessibilityIdentifier(id)
+            button.setAccessibilityHelp(help)
+            button.toolTip = help
+        }
+        let buttons = NSStackView(views: [pair, cancel, allowCursor, allowSlides, forget])
         controls.addArrangedSubview(status)
         controls.addArrangedSubview(buttons)
         controls.addArrangedSubview(routeStatus)
@@ -67,6 +87,20 @@ final class LiveMacPairing: NSObject {
             field.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
         }
         refresh()
+    }
+
+    func allows(_ control: PairedControl, for share: LiveSharePeer?) -> Bool? {
+        guard canUseStore, let share, share.isRemembered, share.permits(peer) else { return nil }
+        return controlSettings?[control]
+    }
+
+    @objc private func changeControl(_ sender: NSButton) {
+        guard canUseStore, Self.unlocked, let peer, (try? store.read()) == peer else { start(); return }
+        let control: PairedControl = sender === allowCursor ? .cursor : .slides
+        let enabled = sender.state == .on
+        guard controlSettings?[control] != enabled else { return }
+        controlSettings?[control] = enabled
+        onControlChange?(control)
     }
 
     private static var unlocked: Bool {
@@ -267,6 +301,10 @@ final class LiveMacPairing: NSObject {
         pair.isEnabled = approval != nil || (enrollID == nil && !enrollment.isOpen())
         pair.isHidden = peer != nil
         forget.isHidden = peer == nil
+        allowCursor.isHidden = peer == nil
+        allowSlides.isHidden = peer == nil
+        allowCursor.state = controlSettings?[.cursor] == true ? .on : .off
+        allowSlides.state = controlSettings?[.slides] == true ? .on : .off
         cancel.isHidden = enrollID == nil && outbound == nil
         if let peer { status.stringValue = String(localized: "Paired with \(peer.name)") }
         else if enrollID == nil { status.stringValue = outbound == nil ? "Choose Pair an iPad to allow pairing for 90 seconds." :
@@ -367,6 +405,7 @@ final class LiveMacPairing: NSObject {
         onForget?()
         do {
             try store.forget()
+            controlSettings?.forget()
             peer = nil
             cancelButton()
             instance = UUID()
@@ -442,7 +481,7 @@ final class LiveMacPairing: NSObject {
                         return await withCheckedContinuation { continuation in
                             self.approval = continuation
                             self.refresh()
-                            self.status.stringValue = "Approve only if \(pad) now shows \(code)."
+                            self.status.stringValue = "Approve if \(pad) shows \(code). This iPad can then start cursor and slide control on the display you share."
                         }
                     }, remember: { record in
                         guard self.enrollID == id, self.enrollment.isOpen(), self.peer == nil, Self.unlocked else { throw CancellationError() }

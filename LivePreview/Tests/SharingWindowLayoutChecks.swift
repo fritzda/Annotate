@@ -5,6 +5,7 @@ private enum SharingWindowLayoutChecks {
     static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        try checkPairedAccess()
         let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 620, height: 286),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Annotate Live"
@@ -34,6 +35,10 @@ private enum SharingWindowLayoutChecks {
         let fields = controls.arrangedSubviews.compactMap { $0 as? NSTextField }
         let buttons = controls.arrangedSubviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews)
             .compactMap { $0 as? NSButton }
+        guard let allowCursor = buttons.first(where: { $0.identifier?.rawValue == "pairing.allowCursor" }),
+              let allowSlides = buttons.first(where: { $0.identifier?.rawValue == "pairing.allowSlides" }) else {
+            throw ProbeFailure("The paired iPad needs independent cursor and slide permissions.")
+        }
         guard let identity = fields.first(where: { $0.accessibilityIdentifier() == "pairingStatus" }),
               let routes = fields.first(where: { $0.accessibilityIdentifier() == "pairingRoutes" }),
               let pair = buttons.first(where: { $0.title == "Pair an iPad" }),
@@ -92,15 +97,20 @@ private enum SharingWindowLayoutChecks {
         window.layoutIfNeeded()
         pair.isHidden = true
         forget.isHidden = false
+        allowCursor.isHidden = false
+        allowSlides.isHidden = false
+        allowCursor.state = .on
+        allowSlides.state = .on
         identity.stringValue = "Paired with iPad"
         window.layoutIfNeeded()
         routes.stringValue = ""
         routes.isHidden = true
         try snapshot("paired")
-        try check("paired USB share", actions: [forget], routeVisible: false, fitsWindow: true)
+        let pairedActions = [allowCursor, allowSlides, forget]
+        try check("paired USB share", actions: pairedActions, routeVisible: false, fitsWindow: true)
 
         slide.isHidden = false
-        try check("paired with a pending slide request", actions: [forget], routeVisible: false, fitsWindow: true)
+        try check("paired with a pending slide request", actions: pairedActions, routeVisible: false, fitsWindow: true)
         try snapshot("pending-slides")
         slide.title = "No slideshow on this display · Retry…"
         identity.stringValue = "Paired with " + String(repeating: "Classroom presentation iPad ", count: 3)
@@ -111,7 +121,7 @@ private enum SharingWindowLayoutChecks {
             String(repeating: "Presentation display ", count: 5)
         for size in [CGSize(width: 620, height: 286), CGSize(width: 480, height: 220), CGSize(width: 800, height: 380)] {
             window.setContentSize(size)
-            try check("paired with a route error at \(size)", actions: [forget], routeVisible: true)
+            try check("paired with a route error at \(size)", actions: pairedActions, routeVisible: true)
             if size.width == 480 {
                 guard let scroll = routes.enclosingScrollView, let document = scroll.documentView else {
                     throw ProbeFailure("Long route messages must remain reachable in a short window.")
@@ -133,6 +143,8 @@ private enum SharingWindowLayoutChecks {
         slide.isHidden = true
         pair.isHidden = false
         forget.isHidden = true
+        allowCursor.isHidden = true
+        allowSlides.isHidden = true
         identity.stringValue = "Choose Pair an iPad to allow pairing for 90 seconds."
         window.setContentSize(CGSize(width: 620, height: 286))
         action.title = "Share with iPad"
@@ -144,5 +156,66 @@ private enum SharingWindowLayoutChecks {
         cancel.isHidden = true
         try check("cancelled enrollment", actions: [pair], routeVisible: false, fitsWindow: true)
         print("PASS sharing rows, wrapping, bounds and hidden controls across pairing, route changes and window sizes")
+    }
+
+    private final class MemoryStore: LivePairStoring {
+        var record: LivePairRecord?
+        func read() throws -> LivePairRecord? { record }
+        func add(_ peer: LivePairRecord) throws { record = peer }
+        func forget() throws { record = nil }
+    }
+
+    private static func checkPairedAccess() throws {
+        let suite = "Annotate.PairedControls.Test.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = MemoryStore()
+        let host = LiveMacPairing(store: store, controlDefaults: defaults)
+        host.useRoutes(wifi: false, cable: false, bluetooth: false)
+        defer { host.stop() }
+        let original = LivePairRecord(name: "Classroom iPad", secret: Data(repeating: 5, count: 32))
+        let replacement = LivePairRecord(name: original.name, secret: Data(repeating: 6, count: 32))
+        let grant = LiveSharePeer(original), otherGrant = LiveSharePeer(replacement)
+        host.start()
+        guard host.allows(.cursor, for: grant) == nil else { throw ProbeFailure("An unpaired host accepted a control request.") }
+        store.record = original
+        host.start()
+        let buttons = host.controls.arrangedSubviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }
+        guard let cursor = buttons.first(where: { $0.identifier?.rawValue == "pairing.allowCursor" }),
+              let slides = buttons.first(where: { $0.identifier?.rawValue == "pairing.allowSlides" }),
+              !cursor.isHidden, !slides.isHidden, cursor.state == .on, slides.state == .on,
+              host.allows(.cursor, for: grant) == true, host.allows(.slides, for: grant) == true,
+              host.allows(.slides, for: otherGrant) == nil, host.allows(.cursor, for: nil) == nil else {
+            throw ProbeFailure("Only the matching paired iPad should start with both controls available.")
+        }
+        var changes = [PairedControl]()
+        host.onControlChange = { changes.append($0) }
+        cursor.state = .off
+        NSApp.sendAction(cursor.action!, to: cursor.target, from: cursor)
+        guard changes == [.cursor], host.allows(.cursor, for: grant) == false, host.allows(.slides, for: grant) == true else {
+            throw ProbeFailure("Turning off cursor access must notify the cursor feature alone.")
+        }
+        host.stop()
+        guard host.allows(.cursor, for: grant) == nil else { throw ProbeFailure("A stopped host retained paired privileges.") }
+        host.start()
+        guard cursor.state == .off, slides.state == .on else { throw ProbeFailure("The peer’s preferences did not survive reconnect.") }
+        store.record = replacement
+        host.start()
+        guard host.allows(.cursor, for: grant) == nil, host.allows(.cursor, for: otherGrant) == true else {
+            throw ProbeFailure("A replacement with the same display name inherited the previous peer’s identity or settings.")
+        }
+        slides.state = .off
+        NSApp.sendAction(slides.action!, to: slides.target, from: slides)
+        guard changes == [.cursor, .slides], host.allows(.slides, for: otherGrant) == false else {
+            throw ProbeFailure("The Mac could not revoke the replacement iPad’s slide access independently.")
+        }
+        slides.state = .on
+        NSApp.sendAction(slides.action!, to: slides.target, from: slides)
+        host.stop()
+        host.start()
+        guard changes.last == .slides, slides.state == .on, host.allows(.slides, for: otherGrant) == true else {
+            throw ProbeFailure("Enabling slide control did not restore it for the paired iPad.")
+        }
+        print("PASS paired controls default on, independent revocation, durable opt-out, and exact paired identity")
     }
 }

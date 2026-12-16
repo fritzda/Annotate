@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Network
 
 private struct HostReport: Codable {
@@ -84,6 +85,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var screens = [HostDisplayGrant]()
     private var current: UUID?
     private var sharePeer: LiveSharePeer?
+    private var accessibilityPromptRun: UUID?
     private var lastRun: UUID?
     private var documents = HostDisplaySession()
     private var macAdditions = MacInkAdditions()
@@ -116,6 +118,18 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var activeScreen: NSScreen? { documents.active?.grant.authorizedScreen() }
     var cursorDisplayEpoch: UUID? { !documents.videoFrozen && offeredFirstPicture ? activeDisplayEpoch : nil }
     var cursorPeerName: String? { sharePeer?.isRemembered == true ? pairing.peer?.name : nil }
+    var pairedControlShareID: UUID? {
+        guard let sharePeer, sharePeer.isRemembered, sharePeer.permits(pairing.peer) else { return nil }
+        return current
+    }
+    var pairedCursorAllowed: Bool? { link == nil ? nil : pairing.allows(.cursor, for: sharePeer) }
+    var pairedSlidesAllowed: Bool? { link == nil ? nil : pairing.allows(.slides, for: sharePeer) }
+
+    func requestControlAccessibility() {
+        guard let current, link != nil, cursorDisplayEpoch != nil, accessibilityPromptRun != current, !AXIsProcessTrusted() else { return }
+        accessibilityPromptRun = current
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
     var activeDrawing: LiveInk? { documents.active?.drawing }
     var activeHistory: LiveInkHistory? { documents.active?.history }
     var activeOverlay: LiveMacInk? { documents.selection.flatMap { overlays[$0] } }
@@ -194,6 +208,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         listDisplays()
         pairing.onReveal = { [weak self] in self?.reveal() }
         pairing.onForget = { [weak self] in self?.finish("iPad forgotten. Sharing stopped.") }
+        pairing.onControlChange = { [weak self] control in self?.studio?.pairedAccessChanged(control) }
         pairing.onRequest = { [weak self] request in self?.rememberedOffer(request) ?? .waiting }
         pairing.start()
         reveal()
