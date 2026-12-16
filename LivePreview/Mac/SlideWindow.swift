@@ -87,7 +87,7 @@ enum SlideWindowList {
     }
 }
 
-/// Bound to the foreground Mac window and, for browsers, to the exact web area and deck chosen locally.
+/// Retains one audience window and, for browsers, its exact web area and deck.
 @MainActor
 final class SlideWindow: SlideControllingWindow {
     private let running: NSRunningApplication
@@ -100,6 +100,7 @@ final class SlideWindow: SlideControllingWindow {
     private let web: AXUIElement?
     private let deckID: String?
     private var native: NativeSlideShow?
+    private var permitsPresenterConsole = false
     private var initialHostHandoff = false
     private var inactiveSince: ContinuousClock.Instant?
     private var buttons: [SlideDirection: AXUIElement] = [:]
@@ -116,13 +117,28 @@ final class SlideWindow: SlideControllingWindow {
     }
 
     static func capture(in display: CGRect) async throws -> SlideWindow? {
-        guard let running = NSWorkspace.shared.frontmostApplication, supported(running) else { return nil }
+        guard let running = NSWorkspace.shared.frontmostApplication, supported(running), let bundle = running.bundleIdentifier else { return nil }
         let app = AXUIElementCreateApplication(running.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.10)
         guard let window = LiveAX.element(app, kAXFocusedWindowAttribute),
               let target = candidate(running, app: app, window: window, display: display,
                                      list: .onScreen, rows: SlideWindowList.onScreen.snapshot()), target.focused else { return nil }
-        return try await target.authorized(selection: nil)
+        // This path inspects only the frontmost app's focused window. It cannot activate a
+        // player, raise its window, or fall back to a background audience or presenter console.
+        if target.web == nil {
+            try await NativeSlideShow.authorize(pid: running.processIdentifier, bundle: bundle)
+            try Task.checkCancellation()
+            let observed = target.binding.read(window)
+            guard let frame = observed.visibleFrame, target.focusDenial(observed) == nil else {
+                throw SlideApprovalFailure(.afterConsent, "The original audience window lost focus while checking Automation.")
+            }
+            target.native = try NativeSlideShow.capture(pid: running.processIdentifier, bundle: bundle, windowTitle: target.title, frame: frame)
+        }
+        return target
+    }
+
+    static func hasSupportedFrontmost() -> Bool {
+        NSWorkspace.shared.frontmostApplication.map(supported) ?? false
     }
 
     /// Enumerate only in response to the local Mac picker. Window names never leave the Mac.
@@ -179,32 +195,31 @@ final class SlideWindow: SlideControllingWindow {
         return target
     }
 
-    private func authorized(selection: SlideLocalSelection?) async throws -> SlideWindow? {
-        try Task.checkCancellation()
-        try selection?.check()
+    private func authorized(selection: SlideLocalSelection) async throws -> SlideWindow? {
+        try selection.check()
+        permitsPresenterConsole = true
         let initial = binding.read(window)
-        guard selection == nil ? initial.visibleFrame != nil : initial.onApprovedDisplay else {
+        guard initial.onApprovedDisplay, let bundle = running.bundleIdentifier else {
             throw SlideApprovalFailure(.windowMoved, "The selected window no longer has its approved identifier and geometry.")
         }
-        var attempt = SlideActivationAttempt(initial: selection?.initialFrontmost, host: getpid(), player: running.processIdentifier)
+        var attempt = SlideActivationAttempt(initial: selection.initialFrontmost, host: getpid(), player: running.processIdentifier)
         // The Mac user selected this exact native show in our window. It is safe to ask for
         // Automation here; resolving its document and sending steps still require audience focus.
-        let checkedFromHost = selection != nil && web == nil && frontmostPID == getpid() && initial.visibleFrame != nil
+        let checkedFromHost = web == nil && frontmostPID == getpid() && initial.visibleFrame != nil
         if checkedFromHost {
-            try await NativeSlideShow.authorize(pid: running.processIdentifier)
-            try selection?.check()
+            try await NativeSlideShow.authorize(pid: running.processIdentifier, bundle: bundle)
+            try selection.check()
         }
-        if selection != nil, attempt.mayAssist(frontmost: frontmostPID) { requestFocus() }
+        if attempt.mayAssist(frontmost: frontmostPID) { requestFocus() }
         var useHostHandoff = try await waitForFocus(afterConsent: false, selection: selection, attempt: &attempt)
         if web == nil {
             if !checkedFromHost {
-                selection?.report(.opening)
-                try await NativeSlideShow.authorize(pid: running.processIdentifier)
-                try Task.checkCancellation()
-                try selection?.check()
+                selection.report(.opening)
+                try await NativeSlideShow.authorize(pid: running.processIdentifier, bundle: bundle)
+                try selection.check()
                 useHostHandoff = try await waitForFocus(afterConsent: true, selection: selection, attempt: &attempt)
             }
-            guard let frame = binding.read(window).visibleFrame, let bundle = running.bundleIdentifier else {
+            guard let frame = binding.read(window).visibleFrame else {
                 throw SlideApprovalFailure(.windowMoved, "The presentation window disappeared after permission was checked.")
             }
             native = try NativeSlideShow.capture(pid: running.processIdentifier, bundle: bundle, windowTitle: title, frame: frame,
@@ -227,19 +242,18 @@ final class SlideWindow: SlideControllingWindow {
     }
 
     /// Returns true only for an explicitly selected, named native show behind the host’s own controls.
-    private func waitForFocus(afterConsent: Bool, selection: SlideLocalSelection?, attempt: inout SlideActivationAttempt) async throws -> Bool {
+    private func waitForFocus(afterConsent: Bool, selection: SlideLocalSelection, attempt: inout SlideActivationAttempt) async throws -> Bool {
         let start = ContinuousClock.now
-        let deadline = start.advanced(by: .seconds(selection == nil ? 4 : 18))
+        let deadline = start.advanced(by: .seconds(18))
         var correctedWindow = false
         var waitingForUser = false
         repeat {
-            try Task.checkCancellation()
-            try selection?.check()
+            try selection.check()
             let observed = binding.read(window)
             if let reason = focusDenial(observed) {
                 let current = frontmostPID
                 let elapsed = start.duration(to: .now)
-                let mayAssist = selection != nil && attempt.mayAssist(frontmost: current)
+                let mayAssist = attempt.mayAssist(frontmost: current)
                 if mayAssist, reason == .frontmost, elapsed >= .milliseconds(350),
                    attempt.takeFrontmostFallback(frontmost: current), observed.onApprovedDisplay {
                     // AXFrontmost applies to this existing application PID and cannot start an app.
@@ -257,10 +271,10 @@ final class SlideWindow: SlideControllingWindow {
                 }
             } else {
                 _ = attempt.mayAssist(frontmost: frontmostPID)
-                if waitingForUser { selection?.report(.opening) }
+                if waitingForUser { selection.report(.opening) }
                 return false
             }
-            if let selection, !waitingForUser, start.duration(to: .now) >= .seconds(1) {
+            if !waitingForUser, start.duration(to: .now) >= .seconds(1) {
                 waitingForUser = true
                 selection.report(.waitingForAudience)
             }
@@ -388,7 +402,7 @@ final class SlideWindow: SlideControllingWindow {
         let focus: Focus
         if !CFEqual(current, window) {
             // Some two-display players keep the operator's presenter console focused.
-            guard web == nil, let consoleFrame = LiveAX.axFrame(current),
+            guard permitsPresenterConsole, web == nil, let consoleFrame = LiveAX.axFrame(current),
                   !display.intersects(consoleFrame), let bundle = running.bundleIdentifier,
                   !Self.hasDocument(current), !Self.editorChrome(current),
                   SlidePlayer.presenter(bundle: bundle, title: Self.text(current, kAXTitleAttribute), audienceTitle: title) else { return .otherWindow }

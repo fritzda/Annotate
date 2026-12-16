@@ -27,5 +27,6 @@ xcrun swiftc "$@" "$base/Mac/NativeSlideShow.swift" "$base/Mac/SlidePlayer.swift
 "$out/SlideControlChecks"
 xcrun swiftc "$@" "$base/Shared/LiveInk.swift" "$base/Shared/LiveStudioCommand.swift" "$base/Shared/LiveTrackpad.swift" \
     "$base/Mac/TrackpadWindow.swift" "$base/Mac/NativeSlideShow.swift" "$base/Mac/SlidePlayer.swift" "$base/Mac/SlideWindowBinding.swift" "$base/Mac/SlideWindow.swift" \
-    "$base/Mac/StudioMacSlides.swift" "$base/Tests/SlideWindowTransitionChecks.swift" "$base/Tests/SlideGrantChecks.swift" -o "$out/SlideGrantChecks"
+    "$base/Mac/StudioMacSlides.swift" "$base/Tests/SlideWindowTransitionChecks.swift" "$base/Tests/PairedSlideGrantChecks.swift" \
+    "$base/Tests/SlideGrantChecks.swift" -o "$out/SlideGrantChecks"
 "$out/SlideGrantChecks"

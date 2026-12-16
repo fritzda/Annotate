@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// Retains the one WindowServer identity resolved by the Mac's local chooser.
+/// Retains the WindowServer identity of the audience window validated on the Mac.
 struct SlideWindowBinding {
     let pid: pid_t
     let number: CGWindowID

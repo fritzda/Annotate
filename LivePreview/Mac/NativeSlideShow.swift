@@ -9,6 +9,45 @@ struct SlideApprovalFailure: Error {
     init(_ status: SlideAccess, _ stage: String) { self.status = status; self.stage = stage }
 }
 
+/// macOS grants Automation per presentation app. Retries can see changes in Settings
+/// immediately, including when a previous request from the iPad was cancelled mid-prompt.
+@MainActor
+final class SlideAutomationConsent {
+    private var prompted = Set<String>()
+    private var pending = [String: Task<OSStatus, Never>]()
+
+    func authorize(_ bundle: String, determine: @escaping @MainActor (Bool) async -> OSStatus) async throws {
+        let first = await determine(false)
+        try Task.checkCancellation()
+        if first == noErr { return }
+        guard first == errAEEventWouldRequireUserConsent else { throw failure(first) }
+
+        let result: OSStatus
+        if let prompt = pending[bundle] {
+            result = await prompt.value
+        } else {
+            guard prompted.insert(bundle).inserted else { throw NativeSlideShow.Failure.authorization }
+            let prompt = Task { await determine(true) }
+            pending[bundle] = prompt
+            result = await prompt.value
+            pending[bundle] = nil
+        }
+        try Task.checkCancellation()
+        guard result == noErr else { throw failure(result) }
+        // A running app may have relaunched while another attempt awaited the dialog.
+        let current = await determine(false)
+        guard current == noErr else { throw failure(current) }
+    }
+
+    private func failure(_ status: OSStatus) -> NativeSlideShow.Failure {
+        switch status {
+        case OSStatus(errAEEventNotPermitted), OSStatus(errAEEventWouldRequireUserConsent): .authorization
+        case OSStatus(procNotFound): .unavailable
+        default: .system(Int(status))
+        }
+    }
+}
+
 /// Local Apple event commands from the Keynote and PowerPoint scripting dictionaries.
 /// Both the native destination and the document reference are fixed before the iPad receives its grant.
 @MainActor
@@ -20,6 +59,7 @@ final class NativeSlideShow {
     private let document: NSAppleEventDescriptor
     private let identity: String
     let name: String
+    private static let consent = SlideAutomationConsent()
 
     private init(_ player: Player, pid: pid_t, document: NSAppleEventDescriptor, identity: String, name: String) {
         self.player = player
@@ -29,14 +69,14 @@ final class NativeSlideShow {
         self.name = name
     }
 
-    static func authorize(pid: pid_t) async throws {
-        // The system consent dialog is only reachable from the Mac user's menu action.
-        let status = await Task.detached {
-            let address = NSAppleEventDescriptor(processIdentifier: pid)
-            guard let descriptor = address.aeDesc else { return OSStatus(errAEEventNotPermitted) }
-            return AEDeterminePermissionToAutomateTarget(descriptor, typeWildCard, typeWildCard, true)
-        }.value
-        guard status == noErr else { throw Failure.authorization }
+    static func authorize(pid: pid_t, bundle: String) async throws {
+        try await consent.authorize(bundle) { ask in
+            await Task.detached {
+                let address = NSAppleEventDescriptor(processIdentifier: pid)
+                guard let descriptor = address.aeDesc else { return OSStatus(procNotFound) }
+                return AEDeterminePermissionToAutomateTarget(descriptor, typeWildCard, typeWildCard, ask)
+            }.value
+        }
     }
 
     static func capture(pid: pid_t, bundle: String, windowTitle: String, frame: CGRect, hostHandoff: Bool = false) throws -> NativeSlideShow {
