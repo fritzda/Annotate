@@ -29,6 +29,16 @@ struct LiveStudioCommand: Codable, Sendable {
     var requestID: UUID?
     var laser: LiveLaserUpdate?
 
+    /// A ready announcement can cross the first slide change. The new history has no native
+    /// revisions yet, and the host still needs to answer that initial capability handshake.
+    var waitsForInkReset: Bool {
+        switch kind {
+        case "studio.draft", "studio.clear", "studio.macInkDeclined",
+             "studio.historyStep", "studio.historyApplied", "studio.historyRetained": true
+        default: false
+        }
+    }
+
     static func read(_ bytes: Data, epoch: UUID?) -> Self? {
         guard bytes.count <= LiveInk.maximumBytes + 1024, let epoch,
               let command = try? JSONDecoder().decode(Self.self, from: bytes),

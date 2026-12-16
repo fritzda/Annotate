@@ -63,6 +63,13 @@ final class StudioMacHistory: NSObject, LiveStudioMacFeature {
         send(LiveStudioCommand(kind: "studio.historyStatus", epoch: epoch, historyStatus: status))
     }
 
+    func slideChanged() {
+        pendingRequest = nil
+        // The reset itself sets both ends to zero. The next real edit publishes its new count.
+        lastStatus = studio.host.activeHistory?.status
+        drawingChanged()
+    }
+
     func receive(_ command: LiveStudioCommand) -> Bool {
         let epoch = command.epoch
         switch command.kind {

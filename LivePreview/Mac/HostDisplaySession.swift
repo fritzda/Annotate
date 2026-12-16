@@ -101,6 +101,8 @@ struct HostDisplaySession {
     private(set) var selection: UUID?
     private(set) var epoch = UUID()
     private var acknowledged = false
+    private var supportsInkReset = false
+    private var pendingInkReset: UUID?
     // The local Share grant owns this choice. A new transport or display epoch cannot start capture.
     var videoFrozen = false
 
@@ -151,16 +153,41 @@ struct HostDisplaySession {
     mutating func rotateEpoch() {
         epoch = UUID()
         acknowledged = false
+        supportsInkReset = false
+        pendingInkReset = nil
     }
 
-    mutating func acknowledge(display: UUID, epoch: UUID, wantsFrozen: Bool = false) -> Bool {
+    mutating func acknowledge(display: UUID, epoch: UUID, wantsFrozen: Bool = false, supportsInkReset: Bool = false) -> Bool {
         guard selection == display, self.epoch == epoch, !acknowledged else { return false }
         acknowledged = true
+        self.supportsInkReset = supportsInkReset
         if wantsFrozen { videoFrozen = true }
         return true
     }
 
-    func acceptsInk(epoch: UUID) -> Bool { acknowledged && selection != nil && self.epoch == epoch }
+    func isAcknowledged(epoch: UUID) -> Bool { acknowledged && selection != nil && self.epoch == epoch }
+    func acceptsInk(epoch: UUID) -> Bool { isAcknowledged(epoch: epoch) && pendingInkReset == nil }
+
+    /// The ordered acknowledgement fences every iPad edit from the previous slide, including a
+    /// preview or the final Pencil-up that hadn't reached the Mac when the slide changed.
+    mutating func beginSlide(epoch: UUID) -> LiveDisplayControl? {
+        guard isAcknowledged(epoch: epoch), let doc = active else { return nil }
+        doc.history.startNewSlide()
+        if supportsInkReset {
+            let id = UUID()
+            pendingInkReset = id
+            return .resetInk(epoch: epoch, requestID: id)
+        }
+        // Older iPads only replace their entire editable canvas during a display activation.
+        rotateEpoch()
+        return .activate(display: doc.descriptor.id, epoch: self.epoch, ink: doc.drawing)
+    }
+
+    mutating func appliedInkReset(epoch: UUID, requestID: UUID) -> Bool {
+        guard isAcknowledged(epoch: epoch), pendingInkReset == requestID else { return false }
+        pendingInkReset = nil
+        return true
+    }
 
     mutating func clearAuthorizedDrawings() {
         for index in documents.indices where permitted.contains(documents[index].descriptor.id) {
@@ -225,6 +252,13 @@ final class LiveInkHistory {
     init(maxChanges: Int = 512, maxBytes: Int = 16 * 1024 * 1024) {
         self.maxChanges = maxChanges
         self.maxBytes = maxBytes
+    }
+
+    func startNewSlide() {
+        drawing = LiveInk(strokes: [])
+        changes.removeAll()
+        cursor = 0
+        retainedBytes = 0
     }
 
     @discardableResult

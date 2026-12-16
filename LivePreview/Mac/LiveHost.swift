@@ -115,6 +115,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var authorizedDisplays: [LiveDisplayDescriptor] { documents.catalog }
     var activeDisplayHandle: UUID? { documents.selection }
     var activeDisplayEpoch: UUID? { state == "live" ? documents.epoch : nil }
+    var acceptsPeerDrawing: Bool { documents.acceptsInk(epoch: documents.epoch) }
     var activeScreen: NSScreen? { documents.active?.grant.authorizedScreen() }
     var cursorDisplayEpoch: UUID? { !documents.videoFrozen && offeredFirstPicture ? activeDisplayEpoch : nil }
     var cursorPeerName: String? { sharePeer?.isRemembered == true ? pairing.peer?.name : nil }
@@ -365,6 +366,22 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         strokes = drawing.strokes.count
         documents.rotateEpoch()
         if link != nil { announceDisplay() }
+    }
+
+    func clearInkForSlideChange(epoch: UUID) {
+        guard link != nil, activeDisplayEpoch == epoch, activeScreen != nil,
+              let control = documents.beginSlide(epoch: epoch) else { return }
+        macAdditions = MacInkAdditions()
+        activeOverlay?.clearForSlideChange()
+        strokes = 0
+        if case .activate = control {
+            stopMedia()
+            announceDisplay()
+        } else {
+            publishDisplay(control)
+            studio?.history.slideChanged()
+            writeReport(force: true)
+        }
     }
 
     func addMacStroke(_ stroke: LiveInkStroke, epoch: UUID) -> Bool {
@@ -839,10 +856,13 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func receiveDisplay(_ message: LiveDisplayControl) throws {
         switch message {
-        case let .acknowledge(handle, epoch, wantsFrozen):
-            guard state == "switching", documents.acknowledge(display: handle, epoch: epoch, wantsFrozen: wantsFrozen) else { return }
+        case let .acknowledge(handle, epoch, wantsFrozen, supportsInkReset):
+            guard state == "switching", documents.acknowledge(display: handle, epoch: epoch, wantsFrozen: wantsFrozen,
+                                                              supportsInkReset: supportsInkReset) else { return }
             if documents.videoFrozen { activateFrozenDisplay(epoch: epoch) }
             else { startMedia(epoch: epoch) }
+        case let .inkResetApplied(epoch, id):
+            _ = documents.appliedInkReset(epoch: epoch, requestID: id)
         case let .select(handle, epoch):
             guard documents.epoch == epoch else { return }
             guard documents.catalog.contains(where: { $0.id == handle }) else {
@@ -901,7 +921,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let publish: @MainActor @Sendable (Data, @escaping @Sendable () -> Void) -> Void = {
             [weak self, weak source] packet, drained in
             guard let self, let source, capture === source, current == id, peerGeneration == generation,
-                  documents.acceptsInk(epoch: epoch) else { return }
+                  documents.isAcknowledged(epoch: epoch) else { return }
             let first = !offeredFirstPicture
             if first {
                 guard doc.grant.authorizedScreen() != nil else {
@@ -964,7 +984,7 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func setVideoMode(_ mode: LiveVideoMode, epoch: UUID) {
-        guard state == "live", documents.acceptsInk(epoch: epoch) else { return }
+        guard state == "live", documents.isAcknowledged(epoch: epoch) else { return }
         switch mode {
         case .frozen:
             guard frozenGrantWatch == nil, let capture, offeredFirstPicture else { return }

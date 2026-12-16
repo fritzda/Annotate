@@ -24,7 +24,9 @@ struct LiveDisplayDescriptor: Codable, Equatable {
 enum LiveDisplayControl {
     case catalog([LiveDisplayDescriptor])
     case activate(display: UUID, epoch: UUID, ink: LiveInk)
-    case acknowledge(display: UUID, epoch: UUID, wantsFrozen: Bool = false)
+    case acknowledge(display: UUID, epoch: UUID, wantsFrozen: Bool = false, supportsInkReset: Bool = false)
+    case resetInk(epoch: UUID, requestID: UUID)
+    case inkResetApplied(epoch: UUID, requestID: UUID)
     case select(display: UUID, epoch: UUID)
     case awaitSelection(epoch: UUID)
     case suspended
@@ -38,6 +40,8 @@ enum LiveDisplayControl {
         var epoch: UUID?
         var ink: LiveInk?
         var wantsFrozen: Bool?
+        var supportsInkReset: Bool?
+        var requestID: UUID?
     }
 
     func encode() throws -> Data {
@@ -49,8 +53,13 @@ enum LiveDisplayControl {
         case let .activate(display, epoch, ink):
             guard ink.isValid else { throw Invalid.message }
             record = Record(kind: "display.activate", display: display, epoch: epoch, ink: ink)
-        case let .acknowledge(display, epoch, wantsFrozen):
-            record = Record(kind: "display.acknowledge", display: display, epoch: epoch, wantsFrozen: wantsFrozen ? true : nil)
+        case let .acknowledge(display, epoch, wantsFrozen, supportsInkReset):
+            record = Record(kind: "display.acknowledge", display: display, epoch: epoch, wantsFrozen: wantsFrozen ? true : nil,
+                            supportsInkReset: supportsInkReset ? true : nil)
+        case let .resetInk(epoch, id):
+            record = Record(kind: "display.resetInk", epoch: epoch, requestID: id)
+        case let .inkResetApplied(epoch, id):
+            record = Record(kind: "display.inkResetApplied", epoch: epoch, requestID: id)
         case let .select(display, epoch):
             record = Record(kind: "display.select", display: display, epoch: epoch)
         case .awaitSelection(let epoch):
@@ -80,7 +89,11 @@ enum LiveDisplayControl {
             return .activate(display: id, epoch: epoch, ink: ink)
         case "display.acknowledge":
             guard let id = record.display, let epoch = record.epoch else { throw Invalid.message }
-            return .acknowledge(display: id, epoch: epoch, wantsFrozen: record.wantsFrozen == true)
+            return .acknowledge(display: id, epoch: epoch, wantsFrozen: record.wantsFrozen == true,
+                                supportsInkReset: record.supportsInkReset == true)
+        case "display.resetInk", "display.inkResetApplied":
+            guard data.count <= 512, let epoch = record.epoch, let id = record.requestID else { throw Invalid.message }
+            return kind == "display.resetInk" ? .resetInk(epoch: epoch, requestID: id) : .inkResetApplied(epoch: epoch, requestID: id)
         case "display.select":
             guard let id = record.display, let epoch = record.epoch else { throw Invalid.message }
             return .select(display: id, epoch: epoch)

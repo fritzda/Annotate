@@ -874,8 +874,23 @@ extension LiveCanvasController {
                 _ = surface.configure(for: row)
                 pendingBaseline = ink
                 statusView.text = "Waiting for \(row.name)…"
-                let acknowledgement = LiveDisplayControl.acknowledge(display: id, epoch: epoch, wantsFrozen: playback.wantsFrozen)
+                let acknowledgement = LiveDisplayControl.acknowledge(display: id, epoch: epoch, wantsFrozen: playback.wantsFrozen,
+                                                                     supportsInkReset: true)
                 link?.sendControl(try acknowledgement.encode())
+            case let .resetInk(epoch, id):
+                guard selection.accepts(epoch), let document = activeDisplayDocumentID else { return }
+                link?.discardWaitingSnapshot()
+                studio?.touchView.cancelContact()
+                surface.canvas.drawingGestureRecognizer.isEnabled = false
+                studio?.feature(StudioEditHistory.self)?.slideChanged()
+                drawings.keep(Set(selection.catalog.map(\.documentID)).subtracting([document]))
+                let empty = LiveInk(strokes: [])
+                // The first frame may still be in flight when the Mac observes the transition.
+                if pendingBaseline != nil { pendingBaseline = empty }
+                restoreDrawing(empty, document: document)
+                surface.canvas.discardNativeUndoHistory()
+                link?.sendControl(try LiveDisplayControl.inkResetApplied(epoch: epoch, requestID: id).encode())
+                report?.save(immediately: true)
             case .suspended:
                 let previous = selection.active
                 selection.suspend()
@@ -886,7 +901,7 @@ extension LiveCanvasController {
                 selection.awaitSelection(epoch: epoch)
                 fenceDisplay(previous)
                 statusView.text = "Choose a shared display"
-            case .acknowledge, .select: throw ProbeFailure("Unexpected Mac display request.")
+            case .acknowledge, .select, .inkResetApplied: throw ProbeFailure("Unexpected Mac display request.")
             }
             updateControls()
         } else if let control = LiveVideoControl.read(bytes, epoch: activeDisplayEpoch), control.kind == .state {
