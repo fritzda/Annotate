@@ -11,6 +11,7 @@ enum PairedSlideGrantChecks {
         var captures = 0, permissionRequests = 0
         var holdCapture = false
         var pending: CheckedContinuation<Void, Never>?
+        var presentPicker: ((NSMenu) -> Bool)?
         var epoch: UUID { studio.host.activeDisplayEpoch! }
         var reply: SlideAccessReply? { studio.replies.last }
         lazy var slides = StudioMacSlides(studio: studio, directHost: { [unowned self] in direct },
@@ -21,7 +22,14 @@ enum PairedSlideGrantChecks {
                 if holdCapture { await withCheckedContinuation { pending = $0 } }
                 return audience ? player : nil
             }, supportedFrontmost: { [unowned self] in supported }, displayBounds: { [unowned self] in frame },
-            workspaceNotifications: events, choices: { _ in preconditionFailure("A paired request enumerated the local window picker.") })
+            workspaceNotifications: events, choices: { [unowned self] bounds in
+                precondition(bounds == frame && presentPicker != nil, "A paired request enumerated the local window picker.")
+                return [SlideApprovalChoice(title: "Fixture slideshow") { [unowned self] selection in
+                    try selection.check()
+                    player.selections += 1
+                    return player
+                }]
+            }, presentChoices: { [unowned self] _, menu in presentPicker!(menu) })
 
         init() {
             studio.host.pairedControlShareID = UUID()
@@ -31,6 +39,13 @@ enum PairedSlideGrantChecks {
         func request(epoch: UUID? = nil) { _ = slides.receive(LiveStudioCommand(kind: "studio.slideRequest", epoch: epoch ?? self.epoch)) }
         func leave() { _ = slides.receive(LiveStudioCommand(kind: "studio.slideLeave", epoch: epoch)) }
         func foregroundChanged() { events.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil) }
+        func menuItem(stopping: Bool) -> NSMenuItem {
+            let item = slides.menuItems()[0]
+            precondition(slides.validateMenuItem(item) && item.state == (stopping ? .on : .off))
+            precondition(item.title.hasPrefix(stopping ? "Stop" : "Allow"))
+            return item
+        }
+        func choose(_ item: NSMenuItem) { NSApp.sendAction(item.action!, to: item.target, from: item) }
         func step(_ grant: UUID, _ sequence: UInt64 = 1) throws {
             let bytes = try JSONEncoder().encode(SlideStep(grant: grant, sequence: sequence, direction: .next))
             _ = slides.receive(LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: bytes))
@@ -51,8 +66,12 @@ enum PairedSlideGrantChecks {
         try requestAndReturn()
         try localStopAndOptOut()
         try replaceShare()
+        retainedMenuActions()
+        pickerDuringPairedWait()
+        dismissPicker()
+        for reason in [Retirement.stop, .optOut, .display] { cancelOpenPicker(reason) }
         for reason in Retirement.allCases { try cancelPending(reason) }
-        print("PASS paired foreground slide control, event-driven retry, fresh grants on return, local Stop, opt-out and cancelled consent")
+        print("PASS paired foreground slide control, retained menu actions, Retry during local picking, picker dismissal, fresh grants on return, Stop and opt-out")
     }
 
     private static func requestAndReturn() throws {
@@ -150,6 +169,132 @@ enum PairedSlideGrantChecks {
         fixture.studio.host.pairedControlShareID = UUID()
         try fixture.step(fresh)
         precondition(fixture.player.actions.isEmpty && fixture.reply?.grant == nil)
+        fixture.leave()
+    }
+
+    private static func retainedMenuActions() {
+        let fixture = Fixture()
+        let start = fixture.menuItem(stopping: false)
+        fixture.request()
+        let grant = fixture.ready()
+        fixture.choose(start)
+        precondition(fixture.reply?.grant == grant, "A displayed Start stopped a newly active grant")
+        let stop = fixture.menuItem(stopping: true)
+        fixture.leave()
+        fixture.choose(stop)
+        fixture.request()
+        precondition(fixture.reply?.status == .stopped && fixture.captures == 1, "A displayed Stop restarted slides after the iPad left")
+
+        fixture.studio.host.pairedControlShareID = UUID()
+        fixture.slides.displayChanged()
+        let replies = fixture.studio.replies.count
+        fixture.choose(start)
+        fixture.choose(stop)
+        precondition(fixture.studio.replies.count == replies, "A retained action affected the replacement share")
+        let replacementStart = fixture.menuItem(stopping: false)
+        fixture.request()
+        let replacement = fixture.ready()
+        fixture.choose(stop)
+        precondition(fixture.reply?.grant == replacement && fixture.captures == 2)
+        let currentStop = fixture.menuItem(stopping: true)
+        fixture.studio.host.activeDisplayEpoch = UUID()
+        fixture.studio.host.cursorDisplayEpoch = fixture.epoch
+        fixture.slides.displayChanged()
+        fixture.studio.link = nil
+        fixture.studio.host.pairedSlidesAllowed = nil
+        fixture.choose(currentStop)
+        fixture.studio.link = true
+        fixture.studio.host.pairedSlidesAllowed = true
+        fixture.slides.displayChanged()
+        fixture.choose(replacementStart)
+        fixture.request()
+        precondition(fixture.reply?.status == .stopped, "Stop must hold when the iPad reconnects to this share with a new epoch")
+        fixture.leave()
+    }
+
+    private static func pickerDuringPairedWait() {
+        let fixture = Fixture()
+        fixture.supported = false
+        fixture.request()
+        precondition(fixture.slides.approvalButton.title.contains("Choose"))
+        fixture.foregroundChanged()
+        var presented = false
+        fixture.presentPicker = { [unowned fixture] menu in
+            presented = true
+            let choice = menu.items[0]
+            var received = false
+            Task { @MainActor in
+                fixture.request()
+                fixture.supported = true
+                fixture.request()
+                received = true
+            }
+            fixture.wait("The queued iPad Retry must arrive during menu tracking.") { received }
+            precondition(fixture.reply?.status == .awaitingMac && fixture.slides.validateMenuItem(choice))
+            // A previously queued workspace retry can run inside native menu tracking.
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+            precondition(fixture.captures == 0 && fixture.slides.validateMenuItem(choice), "An iPad retry superseded the open picker")
+            fixture.choose(choice)
+            return true
+        }
+        fixture.slides.approvalButton.performClick(nil)
+        precondition(presented, "The Mac sharing window must open the slideshow picker while the iPad waits")
+        _ = fixture.ready()
+        precondition(fixture.captures == 0 && fixture.player.selections == 1)
+        fixture.leave()
+    }
+
+    private static func dismissPicker() {
+        let fixture = Fixture()
+        fixture.supported = false
+        fixture.request()
+        var dismissedItem: NSMenuItem?
+        fixture.presentPicker = { [unowned fixture] menu in
+            dismissedItem = menu.items[0]
+            fixture.request()
+            return false
+        }
+        fixture.slides.approvalButton.performClick(nil)
+        guard let dismissedItem else { preconditionFailure("Missing local slideshow picker") }
+        precondition(fixture.reply?.status.canRetry == true && !fixture.slides.validateMenuItem(dismissedItem))
+        fixture.choose(dismissedItem)
+        fixture.supported = true
+        fixture.request()
+        _ = fixture.ready()
+        precondition(fixture.player.selections == 0 && fixture.captures == 1, "Dismissing the picker must allow a fresh iPad retry")
+        fixture.leave()
+    }
+
+    private static func cancelOpenPicker(_ reason: Retirement) {
+        let fixture = Fixture()
+        fixture.supported = false
+        fixture.request()
+        let stop = fixture.menuItem(stopping: true)
+        var presented = false
+        fixture.presentPicker = { [unowned fixture] menu in
+            presented = true
+            let choice = menu.items[0]
+            fixture.request()
+            switch reason {
+            case .stop: fixture.choose(stop)
+            case .optOut: fixture.studio.host.pairedSlidesAllowed = false; fixture.slides.pairedAccessChanged()
+            case .display:
+                fixture.studio.host.activeDisplayEpoch = UUID()
+                fixture.studio.host.cursorDisplayEpoch = fixture.epoch
+                fixture.slides.displayChanged()
+            default: preconditionFailure("Unexpected picker cancellation")
+            }
+            precondition(!fixture.slides.validateMenuItem(choice))
+            fixture.choose(choice)
+            return false
+        }
+        fixture.slides.approvalButton.performClick(nil)
+        let cancelledStatus: SlideAccess = reason == .display ? .awaitingMac : .stopped
+        precondition(presented && fixture.reply?.status == cancelledStatus)
+        fixture.supported = true
+        fixture.foregroundChanged()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+        precondition(fixture.captures == 0 && fixture.player.selections == 0 && fixture.reply?.grant == nil)
         fixture.leave()
     }
 

@@ -60,6 +60,7 @@ private enum TrackpadFreezeChecks {
         try checkPairedCursor()
         checkPairedPermissions()
         checkWindowScope()
+        checkRetainedMenuActions()
         for (peer, display) in [
             ("Classroom iPad", "Built-in Retina Display"),
             (String(repeating: "Classroom iPad ", count: 6), String(repeating: "Presentation Display ", count: 5))
@@ -194,7 +195,7 @@ private enum TrackpadFreezeChecks {
         precondition(host.windowReveals == 1, "Only the explicit Review action should have revealed the sharing window")
         precondition(unexpectedWindowChanges.isEmpty, unexpectedWindowChanges.joined(separator: ", "))
         cursor.displayChanged()
-        print("PASS paired cursor start, access revocation, share Stop, window-only scope, deferred OS permission and legacy approval preserve focus")
+        print("PASS paired cursor start, retained menu Start/Stop/Cancel across focus and share changes, window-only scope, deferred OS permission and legacy approval")
     }
 
     private static func checkPairedCursor() throws {
@@ -357,12 +358,93 @@ private enum TrackpadFreezeChecks {
         NSApp.sendAction(document.action!, to: document.target, from: document)
         let request = LiveStudioCommand(kind: "studio.trackpadRequest", epoch: studio.host.activeDisplayEpoch!)
         precondition(cursor.receive(request) && studio.sent.last?.flag == true && displays == 0)
+        let stop = cursor.menuItems().first { $0.tag == 1 }!
+        precondition(cursor.validateMenuItem(stop) && stop.state == .on)
         window.focused = false
         precondition(cursor.receive(request) && cursor.receive(request) && window.released == 1 && displays == 0,
                      "A repeat request must never widen the Mac’s window-only grant after focus changes")
+        window.focused = true
+        NSApp.sendAction(stop.action!, to: stop.target, from: stop)
+        precondition(studio.sent.last?.flag == false, "A displayed window Stop reopened the window after focus returned")
         let start = cursor.displayButton
         NSApp.sendAction(start.action!, to: start.target, from: start)
         precondition(displays == 1 && start.state == .on, "An explicit Mac Start may grant the shared display again")
+        cursor.displayChanged()
+    }
+
+    private static func checkRetainedMenuActions() {
+        let studio = LiveStudioMac(), host = studio.host
+        host.pairedCursorAllowed = true
+        var permitted = true
+        let cursor = StudioMacTrackpad(studio: studio, permissions: .init(trusted: { true }, mayPost: { permitted },
+            requestTrust: {}, requestPost: {}), directHost: true, makeDisplayTarget: { _, _ in TargetSpy() }) {
+                _, _, _ in preconditionFailure("A paired menu action opened a sheet")
+            }
+        func request() {
+            _ = cursor.receive(.init(kind: "studio.trackpadRequest", epoch: host.activeDisplayEpoch!))
+        }
+        func item(_ verb: String) -> NSMenuItem {
+            let item = cursor.menuItems().first { $0.tag == 0 }!
+            precondition(cursor.validateMenuItem(item) && item.title.hasPrefix(verb))
+            return item
+        }
+        func choose(_ item: NSMenuItem) { NSApp.sendAction(item.action!, to: item.target, from: item) }
+        func grants() -> Int { studio.sent.filter { $0.flag == true }.count }
+
+        let start = item("Start")
+        request()
+        choose(start)
+        precondition(grants() == 1 && cursor.displayButton.state == .on, "A displayed Start stopped a newly active grant")
+
+        let stop = item("Stop")
+        permitted = false
+        let deadline = Date(timeIntervalSinceNow: 3)
+        while cursor.displayButton.state == .on && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        precondition(cursor.displayButton.state == .off)
+        permitted = true
+        choose(stop)
+        request()
+        precondition(grants() == 1 && cursor.displayButton.state == .off, "A displayed Stop restarted a retired grant")
+
+        permitted = false
+        cursor.displayButton.performClick(nil)
+        let cancel = item("Cancel")
+        host.activeDisplayEpoch = UUID()
+        host.cursorDisplayEpoch = host.activeDisplayEpoch
+        cursor.displayChanged()
+        permitted = true
+        choose(cancel)
+        choose(start)
+        request()
+        precondition(grants() == 1 && cursor.displayButton.state == .off, "The pending Cancel must still stop this share after an epoch change")
+
+        let previousShareStart = item("Start")
+        host.pairedControlShareID = UUID()
+        cursor.displayChanged()
+        let replies = studio.sent.count
+        choose(previousShareStart)
+        choose(stop)
+        choose(cancel)
+        precondition(studio.sent.count == replies && cursor.displayButton.state == .off, "An old action affected the replacement share")
+        request()
+        precondition(grants() == 2 && cursor.displayButton.state == .on)
+        choose(stop)
+        precondition(grants() == 2 && cursor.displayButton.state == .on, "An old Stop affected the replacement grant")
+
+        let stopBeforeDisconnect = item("Stop")
+        studio.link = nil
+        host.pairedCursorAllowed = nil
+        cursor.displayChanged()
+        choose(stopBeforeDisconnect)
+        studio.link = true
+        host.pairedCursorAllowed = true
+        cursor.displayChanged()
+        request()
+        precondition(grants() == 2 && cursor.displayButton.state == .off, "Stop must hold when this paired iPad reconnects to the same share")
+        cursor.displayButton.performClick(nil)
+        precondition(grants() == 3 && cursor.displayButton.state == .on)
+        cursor.displayButton.performClick(nil)
+        precondition(grants() == 3 && cursor.displayButton.state == .off)
         cursor.displayChanged()
     }
 }

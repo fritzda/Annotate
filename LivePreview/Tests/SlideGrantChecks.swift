@@ -106,10 +106,11 @@ import AppKit
                     }
                     return player
                 }] : []
-            }, presentChoices: { _, menu in picker = menu })
+            }, presentChoices: { _, menu in picker = menu; return true })
         func request() { _ = feature.receive(LiveStudioCommand(kind: "studio.slideRequest", epoch: epoch)) }
         func allowLocally() {
             let item = feature.menuItems()[0]
+            precondition(feature.validateMenuItem(item))
             NSApp.sendAction(item.action!, to: item.target, from: item)
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
         }

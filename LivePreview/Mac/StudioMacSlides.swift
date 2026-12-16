@@ -11,17 +11,24 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private let displayBounds: @MainActor () -> CGRect?
     private let capture: @MainActor (CGRect) async throws -> (any SlideControllingWindow)?
     private let choices: @MainActor (CGRect) -> [SlideApprovalChoice]
-    private let presentChoices: @MainActor (NSButton, NSMenu) -> Void
+    private let presentChoices: @MainActor (NSButton, NSMenu) -> Bool
     private var requestedEpoch: UUID?
     private var stoppedShare: UUID?
     private var waitingForForeground: Scope?
     private var foregroundRetry: Task<Void, Never>?
-    private var choiceID: UUID?
+    private var picker: Attempt?
     private var session = SlideSession()
     private struct Scope: Equatable {
         let share: UUID?
         let epoch: UUID
         let display: CGRect
+    }
+    private struct Attempt: Equatable {
+        let id = UUID()
+        let scope: Scope
+    }
+    private enum MenuAction {
+        case start(Scope), stop(Scope)
     }
     private struct Approval {
         let window: any SlideControllingWindow
@@ -32,7 +39,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private var status: SlideAccess = .awaitingMac
     private var statusDetail: String?
     private var arming: Task<Void, Never>?
-    private var armID: UUID?
+    private var opening: Attempt?
     private var watch: Task<Void, Never>?
     private(set) lazy var approvalButton: NSButton = {
         let button = NSButton(title: "Allow iPad Slide Control…", target: self, action: #selector(pickSlideshow))
@@ -42,8 +49,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }()
 
     private struct LocalChoice {
-        let id: UUID
-        let scope: Scope
+        let picker: Attempt
         let option: SlideApprovalChoice
     }
 
@@ -64,7 +70,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
          displayBounds: (@MainActor () -> CGRect?)? = nil,
          workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
          choices: @escaping @MainActor (CGRect) -> [SlideApprovalChoice] = SlideWindow.choices(in:),
-         presentChoices: @escaping @MainActor (NSButton, NSMenu) -> Void = { button, menu in
+         presentChoices: @escaping @MainActor (NSButton, NSMenu) -> Bool = { button, menu in
              menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.maxY + 4), in: button)
          }) {
         self.studio = studio
@@ -85,81 +91,106 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     func menuItems() -> [NSMenuItem] {
-        let item = NSMenuItem(title: "Allow iPad Slide Control", action: #selector(toggle), keyEquivalent: "")
+        let item = NSMenuItem(title: "Allow iPad Slide Control", action: #selector(menuAction(_:)), keyEquivalent: "")
         item.target = self
         return [item]
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let choice = item.representedObject as? LocalChoice {
-            return choice.id == choiceID && liveScope == choice.scope && studio.host.pairedSlidesAllowed != false
+            return picker == choice.picker && liveScope == choice.picker.scope && studio.host.pairedSlidesAllowed != false
         }
-        item.state = canStop ? .on : .off
-        item.title = canStop ? "Stop iPad Slide Control" : "Allow iPad Slide Control"
-        return studio.link != nil && studio.host.cursorDisplayEpoch != nil && studio.host.pairedSlidesAllowed != false
+        let scope = studio.host.pairedSlidesAllowed == false ? nil : liveScope
+        let stopping = scope != nil && scope == stoppableScope
+        item.state = stopping ? .on : .off
+        item.title = stopping ? "Stop iPad Slide Control" : "Allow iPad Slide Control"
+        item.representedObject = scope.map { stopping ? MenuAction.stop($0) : .start($0) }
+        return scope != nil
     }
 
-    private var canStop: Bool { approval != nil || arming != nil || waitingForForeground != nil }
+    private var stoppableScope: Scope? { approval?.scope ?? opening?.scope ?? picker?.scope ?? waitingForForeground }
     private var stoppedLocally: Bool { stoppedShare != nil && stoppedShare == studio.host.pairedControlShareID }
 
-    /// Only the Mac user can choose among windows or resume a share they stopped locally.
-    private func localScope() -> Scope? {
-        if canStop {
-            stoppedShare = studio.host.pairedControlShareID
-            disarm(.stopped)
-            return nil
-        }
-        guard let scope = liveScope else { disarm(.resumeVideo); return nil }
-        guard studio.host.pairedSlidesAllowed != false else { disarm(.stopped); return nil }
-        guard directHost() else { disarm(.directHost); return nil }
-        guard permitted() else { disarm(.accessibility); requestPermission(); return nil }
-        stoppedShare = nil
-        return scope
+    private func stop(in scope: Scope) {
+        guard studio.host.pairedSlidesAllowed != false, studio.host.pairedControlShareID == scope.share else { return }
+        if scope.share == nil, studio.link == nil || studio.host.activeDisplayEpoch != scope.epoch { return }
+        stoppedShare = scope.share
+        disarm(.stopped)
+    }
+
+    private func mayStartLocally(in scope: Scope) -> Bool {
+        guard liveScope == scope, studio.host.pairedSlidesAllowed != false else { return false }
+        if let stoppableScope, stoppableScope != scope { disarm(.awaitingMac) }
+        guard directHost() else { disarm(.directHost); return false }
+        guard permitted() else { disarm(.accessibility); requestPermission(); return false }
+        return true
     }
 
     @objc private func pickSlideshow() {
-        guard let scope = localScope() else { return }
+        guard let scope = liveScope else { return }
+        if approval?.scope == scope || opening?.scope == scope { stop(in: scope); return }
+        guard picker?.scope != scope, mayStartLocally(in: scope) else { return }
         showChoices(in: scope)
     }
 
     private func showChoices(in scope: Scope) {
+        let retryStatus = status.canRetry ? status : .unsupported
+        func hasPairedRequest() -> Bool {
+            requestedEpoch == scope.epoch && studio.host.pairedSlidesAllowed == true && liveScope == scope
+        }
         let options = choices(scope.display)
-        guard !options.isEmpty else { disarm(.unsupported); return }
+        guard !options.isEmpty else { disarm(.unsupported, awaitForeground: hasPairedRequest() && !stoppedLocally); return }
+        foregroundRetry?.cancel()
+        foregroundRetry = nil
+        waitingForForeground = nil
         let menu = NSMenu()
-        let id = UUID()
-        choiceID = id
+        let attempt = Attempt(scope: scope)
+        picker = attempt
         for option in options {
             let item = menu.addItem(withTitle: option.title, action: #selector(selectSlideshow(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = LocalChoice(id: id, scope: scope, option: option)
+            item.representedObject = LocalChoice(picker: attempt, option: option)
         }
         report(.awaitingMac)
-        presentChoices(approvalButton, menu)
+        // A cancelled pop-up sends no item action. Restore Retry only if this picker still owns the request.
+        if !presentChoices(approvalButton, menu), picker == attempt {
+            if stoppedLocally || studio.host.pairedSlidesAllowed == false { disarm(.stopped) }
+            else if hasPairedRequest() { disarm(retryStatus, awaitForeground: true) }
+            else { disarm(.awaitingMac) }
+        }
     }
 
     @objc private func selectSlideshow(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? LocalChoice, choice.id == choiceID,
-              liveScope == choice.scope, permitted(), studio.host.pairedSlidesAllowed != false else { return }
-        choiceID = nil
-        arm(choice.scope, source: .localChoice(choice.option))
+        guard let choice = item.representedObject as? LocalChoice, picker == choice.picker else { return }
+        picker = nil
+        guard liveScope == choice.picker.scope else { disarm(.resumeVideo); return }
+        guard studio.host.pairedSlidesAllowed != false else { disarm(.stopped); return }
+        guard permitted() else { disarm(.accessibility); return }
+        stoppedShare = nil
+        arm(choice.picker.scope, source: .localChoice(choice.option))
     }
 
-    @objc private func toggle() {
-        guard let scope = localScope() else { return }
-        // Clicking the app menu from the sharing window should offer the same local picker as its button.
-        if NSApp.isActive, approvalButton.window?.isVisible == true {
-            showChoices(in: scope)
-        } else {
-            arm(scope, source: .localMenu)
+    @objc private func menuAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? MenuAction else { return }
+        switch action {
+        case .stop(let scope): stop(in: scope)
+        case .start(let scope):
+            guard stoppableScope != scope, mayStartLocally(in: scope) else { return }
+            if NSApp.isActive, approvalButton.window?.isVisible == true {
+                showChoices(in: scope)
+            } else {
+                stoppedShare = nil
+                arm(scope, source: .localMenu)
+            }
         }
     }
 
     private func arm(_ scope: Scope, source: Source) {
-        let attempt = UUID()
-        armID = attempt
+        let attempt = Attempt(scope: scope)
+        opening = attempt
         waitingForForeground = nil
         let valid: @MainActor () -> Bool = { [weak self] in
-            guard let self, armID == attempt, liveScope == scope, studio.host.pairedSlidesAllowed != false else { return false }
+            guard let self, opening == attempt, liveScope == scope, studio.host.pairedSlidesAllowed != false else { return false }
             return !source.isPaired || (requestedEpoch == scope.epoch && studio.host.pairedSlidesAllowed == true && !stoppedLocally)
         }
         let acquire: @MainActor () async throws -> (any SlideControllingWindow)?
@@ -175,13 +206,13 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         arming = Task { [weak self] in
             // Let a local menu dismiss or a new foreground window settle. Concurrent requests share this attempt.
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            guard let self, armID == attempt else { return }
+            guard let self, opening == attempt else { return }
             guard valid() else { disarm(.resumeVideo); return }
             guard permitted() else { disarm(.accessibility); return }
             let captured: (any SlideControllingWindow)?
             do { captured = try await acquire() }
             catch {
-                guard armID == attempt else { return }
+                guard opening == attempt else { return }
                 if let failure = error as? SlideApprovalFailure {
                     disarm(failure.status, stage: failure.stage, awaitForeground: source.isPaired && valid())
                 } else {
@@ -194,11 +225,11 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
                 }
                 return
             }
-            guard armID == attempt else { return }
+            guard opening == attempt else { return }
             guard valid() else { disarm(.resumeVideo); return }
             guard permitted() else { disarm(.accessibility); return }
             arming = nil
-            armID = nil
+            opening = nil
             guard let target = captured else { disarm(.unsupported, awaitForeground: source.isPaired); return }
             guard target.focused else {
                 disarm(.activateWindow, stage: "Focus changed immediately before granting slide control.", awaitForeground: source.isPaired); return
@@ -242,7 +273,12 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private func requestAccess(epoch: UUID) {
         guard let scope = liveScope, scope.epoch == epoch else { disarm(.resumeVideo); return }
         guard directHost() else { disarm(.directHost); return }
-        guard studio.host.pairedSlidesAllowed != false, !stoppedLocally else { disarm(.stopped); return }
+        guard studio.host.pairedSlidesAllowed != false else { disarm(.stopped); return }
+        if let picker {
+            if picker.scope == scope { report(.awaitingMac); return }
+            disarm(.awaitingMac)
+        }
+        guard !stoppedLocally else { disarm(.stopped); return }
         if approval != nil { refreshApproval(respond: true); return }
         if arming != nil {
             if permitted() { report(status) } else { disarm(.accessibility) }
@@ -279,7 +315,8 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     private var liveScope: Scope? {
-        guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch, let bounds = displayBounds() else { return nil }
+        guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch, epoch == studio.host.activeDisplayEpoch,
+              let bounds = displayBounds() else { return nil }
         return Scope(share: studio.host.pairedControlShareID, epoch: epoch, display: bounds)
     }
 
@@ -347,8 +384,8 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         }
         arming?.cancel()
         arming = nil
-        armID = nil
-        choiceID = nil
+        opening = nil
+        picker = nil
         watch?.cancel()
         watch = nil
         foregroundRetry?.cancel()
@@ -365,12 +402,12 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private func report(_ result: SlideAccess, stage: String? = nil) {
         if result != status || stage != nil { statusDetail = stage }
         status = result
-        approvalButton.isHidden = requestedEpoch == nil && approval == nil && arming == nil && choiceID == nil
+        approvalButton.isHidden = requestedEpoch == nil && approval == nil && arming == nil && picker == nil
         approvalButton.isEnabled = studio.link != nil && studio.host.cursorDisplayEpoch != nil && directHost() && studio.host.pairedSlidesAllowed != false
         if approval != nil {
             approvalButton.title = session.grant == nil ? "Slide control paused · Stop" : "Stop iPad Slide Control"
-        } else if waitingForForeground != nil {
-            approvalButton.title = "Waiting for slideshow · Stop"
+        } else if waitingForForeground != nil && result != .accessibility {
+            approvalButton.title = "Choose slideshow…"
         } else {
             approvalButton.title = switch result {
             case .opening: "Opening slideshow · Cancel"
