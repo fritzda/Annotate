@@ -45,6 +45,7 @@ final class LiveStudioMac {
         host.onStudioControl = { [weak self] data, peer in
             guard let self, self.link === peer, let command = LiveStudioCommand.read(data, epoch: self.host.activeDisplayEpoch),
                   self.host.activeScreen != nil else { return false }
+            if command.waitsForInkReset, !self.host.acceptsPeerDrawing { return true }
             if command.kind == "studio.draft" {
                 self.host.activeOverlay?.showDraft(command.stroke)
                 return true

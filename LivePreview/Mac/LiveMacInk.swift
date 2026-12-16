@@ -52,6 +52,14 @@ final class LiveMacInk {
         refresh()
     }
 
+    func clearForSlideChange() {
+        ink.cancelEditing()
+        committed = LiveInk(strokes: [])
+        draft = nil
+        localDraft = nil
+        refresh()
+    }
+
     func showLaser(_ dot: LiveLaserDot?) {
         let wasVisible = ink.laserDot != nil
         ink.laserDot = dot

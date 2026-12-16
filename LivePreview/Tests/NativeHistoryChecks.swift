@@ -4,7 +4,7 @@ import UIKit
 /// Runs with the iPad sources on Mac Catalyst, without a device or a sharing session.
 @main @MainActor
 private enum NativeHistoryChecks {
-    static func main() {
+    static func main() throws {
         let archive = NativeInkArchive()
         let document = UUID(), other = UUID()
         let size = CGSize(width: 1024, height: 768)
@@ -59,6 +59,51 @@ private enum NativeHistoryChecks {
         precondition(limited.revisions(for: document) == Array(revisions[1...2]))
         limited.keep([])
         precondition(limited.bytes == 0)
+        try checkSlideCanvas(drawing: cropped)
         print("PASS 240 exact PencilKit revisions, marker shape, pressure, erasure, document scoping, resize and bounded shared storage (\(archive.bytes) bytes)")
+    }
+
+    private static func checkSlideCanvas(drawing: PKDrawing) throws {
+        let controller = LiveCanvasController()
+        controller.loadViewIfNeeded()
+        let studio = controller.studio!, epoch = UUID()
+        let screen = LiveDisplayDescriptor(id: UUID(), documentID: UUID(), name: "Projector", width: 1024, height: 768, rotation: 0)
+        let line = LiveInkStroke(points: [.init(x: 0.1, y: 0.2), .init(x: 0.9, y: 0.8)],
+                                 width: 0.02, color: [0, 0, 1, 1], shape: .line, macID: UUID())
+        try controller.receiveControl(LiveDisplayControl.catalog([screen]).encode())
+        try controller.receiveControl(LiveDisplayControl.activate(display: screen.id, epoch: epoch, ink: .init(strokes: [line])).encode())
+        studio.surface.showFrozenDrawing()
+        studio.canvas.isUserInteractionEnabled = true
+        studio.select(.line)
+        let history = studio.feature(StudioEditHistory.self)!
+        let capture = studio.feature(StudioCapture.self)!
+        func pixels() -> Data { capture.renderPNG(in: studio.canvas.bounds, desktop: nil, scale: 0.25) }
+        let blank = pixels()
+        studio.input.restore(drawing, strokes: CanvasInk.committed(drawing, in: studio.canvas.bounds.size), nativeRevision: UUID())
+        studio.restoreVectors([line])
+        studio.input.synchronize()
+        precondition(pixels() != blank)
+        precondition(history.receive(.init(kind: "studio.historyStatus", epoch: epoch, historyStatus: .init(undoCount: 2, redoCount: 0))))
+        history.undo()
+        history.undo()
+        precondition(history.hasPendingActions && history.isReplaying)
+        try controller.receiveControl(LiveDisplayControl.resetInk(epoch: UUID(), requestID: UUID()).encode())
+        precondition(history.hasPendingActions && studio.vectors == [line] && studio.canvas.drawing == drawing)
+        try controller.receiveControl(LiveDisplayControl.resetInk(epoch: epoch, requestID: UUID()).encode())
+        precondition(controller.activeDisplayID == screen.id && controller.activeDisplayEpoch == epoch && studio.tool == .line)
+        precondition(studio.canvas.isUserInteractionEnabled && studio.canvas.superview?.isHidden == false)
+        precondition(pixels() == blank && studio.canvas.drawing.strokes.isEmpty && studio.input.committed.isEmpty)
+        precondition(studio.input.nativeRevision == nil && studio.vectors.isEmpty && !history.hasPendingActions && !history.canUndo)
+        precondition(!history.receive(.init(kind: "studio.historyResult", epoch: epoch, historyStatus: .init(undoCount: 1, redoCount: 1),
+                                             historyDrawing: .init(strokes: [line]), requestID: UUID())))
+
+        // A Pencil or a shape that is still down when a slide changes may deliver its lift afterward.
+        studio.touchView.changed?(.began, CGPoint(x: 200, y: 300), .pencil)
+        studio.touchView.changed?(.moved, CGPoint(x: 320, y: 310), .pencil)
+        precondition(studio.draft != nil)
+        try controller.receiveControl(LiveDisplayControl.resetInk(epoch: epoch, requestID: UUID()).encode())
+        studio.touchView.changed?(.ended, CGPoint(x: 450, y: 360), .pencil)
+        precondition(studio.draft == nil && studio.vectors.isEmpty && pixels() == blank)
+        print("PASS native PencilKit, Mac vectors, shape lift, pending undo and pixels across successive slides")
     }
 }

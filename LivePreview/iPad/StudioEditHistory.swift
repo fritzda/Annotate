@@ -36,15 +36,24 @@ final class StudioEditHistory: LiveStudioFeature {
     func undo() { request(.undo) }
     func redo() { request(.redo) }
 
+    func slideChanged() {
+        cancelRequests()
+        if status != nil { status = LiveHistoryStatus(undoCount: 0, redoCount: 0) }
+    }
+
+    private func cancelRequests() {
+        requestID = nil
+        queued.removeAll()
+        waitForGesture?.cancel()
+        waitForGesture = nil
+    }
+
     func refresh() {
         let current = studio.ready ? studio.controller.activeDisplayEpoch : nil
         if current != epoch {
-            epoch = current
+            cancelRequests()
             status = nil
-            requestID = nil
-            queued.removeAll()
-            waitForGesture?.cancel()
-            waitForGesture = nil
+            epoch = current
             if let current {
                 send(LiveStudioCommand(kind: "studio.historyReady", epoch: current,
                                        payload: try? JSONEncoder().encode(studio.controller.retainedNativeRevisions)))
@@ -128,6 +137,8 @@ final class LiveHistoryCanvas: PKCanvasView {
     override var undoManager: UndoManager? {
         sharedManager.history?.available == true ? sharedManager : super.undoManager
     }
+
+    func discardNativeUndoHistory() { super.undoManager?.removeAllActions() }
 }
 
 final class SharedInkUndoManager: UndoManager {

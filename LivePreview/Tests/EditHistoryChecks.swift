@@ -13,6 +13,7 @@ import AppKit
     }
 
     static func main() throws {
+        try checkSlideChanges()
         var session = HostDisplaySession()
         let a = session.authorize(display(1)), b = session.authorize(display(2))
         precondition(session.select(a))
@@ -90,5 +91,62 @@ import AppKit
         let wire = try LiveDisplayInkUpdate.encode(restored, isPreview: false)
         precondition(LiveDisplayInkUpdate.read(wire)?.ink == restored)
         print("PASS 240 shared undo/redo steps, display isolation, reconnect, clear all, branching, restore and native identities")
+    }
+
+    private static func checkSlideChanges() throws {
+        var session = HostDisplaySession()
+        let projector = session.authorize(display(1)), other = session.authorize(display(2))
+        let empty = LiveInk(strokes: []), ink = LiveInk(strokes: [mark(17)], nativeRevision: UUID())
+        precondition(session.select(other) && session.replaceActiveDrawing(ink))
+        precondition(session.select(projector))
+        let epoch = session.epoch
+        precondition(session.beginSlide(epoch: epoch) == nil)
+        let acknowledgement = try LiveDisplayControl.acknowledge(display: projector, epoch: epoch, supportsInkReset: true).encode()
+        guard case let .acknowledge(handle, accepted, _, supports) = try LiveDisplayControl.decode(acknowledgement) else {
+            fatalError("The iPad did not announce its ink reset support")
+        }
+        precondition(supports && session.acknowledge(display: handle, epoch: accepted, supportsInkReset: supports))
+        precondition(session.replaceActiveDrawing(ink) && session.replaceActiveDrawing(empty) && session.moveHistory(.undo))
+        precondition(session.active!.history.status == .init(undoCount: 1, redoCount: 1))
+
+        func resetID(_ control: LiveDisplayControl?) throws -> UUID {
+            guard let bytes = try control?.encode(), case let .resetInk(target, id) = try LiveDisplayControl.decode(bytes),
+                  target == epoch else { fatalError("The iPad's current canvas must be reset, even when only the iPad has ink") }
+            return id
+        }
+        let first = try resetID(session.beginSlide(epoch: epoch))
+        precondition(session.active?.drawing == empty && session.active?.history.retainedBytes == 0)
+        precondition(!session.moveHistory(.undo) && !session.moveHistory(.redo))
+        precondition(session.active?.descriptor.id == projector && session.isAcknowledged(epoch: epoch))
+        precondition(!session.acceptsInk(epoch: epoch))
+
+        // A second slide transition arrives before the first iPad reset acknowledgement.
+        let second = try resetID(session.beginSlide(epoch: epoch))
+        precondition(first != second && !session.appliedInkReset(epoch: epoch, requestID: first))
+        precondition(!session.appliedInkReset(epoch: UUID(), requestID: second) && !session.acceptsInk(epoch: epoch))
+        for kind in ["studio.draft", "studio.macInkDeclined", "studio.clear", "studio.historyStep", "studio.historyApplied", "studio.historyRetained"] {
+            precondition(LiveStudioCommand(kind: kind, epoch: epoch).waitsForInkReset)
+        }
+        precondition(!LiveStudioCommand(kind: "studio.slideStep", epoch: epoch).waitsForInkReset)
+        precondition(!LiveStudioCommand(kind: "studio.historyReady", epoch: epoch).waitsForInkReset)
+        let reply = try LiveDisplayControl.inkResetApplied(epoch: epoch, requestID: second).encode()
+        guard case let .inkResetApplied(replyEpoch, id) = try LiveDisplayControl.decode(reply) else { fatalError("Missing ink receipt") }
+        precondition(session.appliedInkReset(epoch: replyEpoch, requestID: id) && session.acceptsInk(epoch: epoch))
+        precondition(!session.appliedInkReset(epoch: replyEpoch, requestID: id))
+        precondition(session.replaceActiveDrawing(ink) && session.moveHistory(.undo) && session.active?.drawing == empty)
+        precondition(!session.moveHistory(.undo))
+
+        let disconnected = try resetID(session.beginSlide(epoch: epoch))
+        session.rotateEpoch()
+        precondition(!session.appliedInkReset(epoch: epoch, requestID: disconnected) && session.active?.drawing == empty)
+        precondition(session.select(other) && session.active?.drawing == ink && session.active?.history.status.undoCount == 1)
+        let oldEpoch = session.epoch
+        precondition(session.acknowledge(display: other, epoch: oldEpoch))
+        guard case let .activate(legacyHandle, newEpoch, baseline) = session.beginSlide(epoch: oldEpoch) else {
+            fatalError("An older iPad must receive a compatible empty baseline")
+        }
+        precondition(legacyHandle == other && newEpoch != oldEpoch && baseline == empty && !session.acceptsInk(epoch: oldEpoch))
+        precondition(session.acknowledge(display: other, epoch: newEpoch) && !session.moveHistory(.undo))
+        print("PASS slide reset, stale and duplicate receipts, rapid changes, independent video and ink, undo boundary and older iPads")
     }
 }
