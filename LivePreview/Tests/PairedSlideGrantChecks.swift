@@ -46,9 +46,17 @@ enum PairedSlideGrantChecks {
             return item
         }
         func choose(_ item: NSMenuItem) { NSApp.sendAction(item.action!, to: item.target, from: item) }
-        func step(_ grant: UUID, _ sequence: UInt64 = 1, direction: SlideDirection = .next) throws {
-            let bytes = try JSONEncoder().encode(SlideStep(grant: grant, sequence: sequence, direction: direction))
+        func step(_ grant: UUID, _ sequence: UInt64 = 1, direction: SlideDirection = .next, fenced: Bool = false) throws {
+            var fields: [String: Any] = ["grant": grant.uuidString, "sequence": sequence, "direction": direction.rawValue]
+            if fenced { fields["inkFence"] = true }
+            let bytes = try JSONSerialization.data(withJSONObject: fields)
             _ = slides.receive(LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: bytes))
+        }
+        func answer(_ grant: UUID, _ sequence: UInt64, clear: Bool) throws {
+            let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
+            let payload = try JSONEncoder().encode(choice)
+            let bytes = try JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideInkChoice", epoch: epoch, payload: payload))
+            _ = slides.receive(LiveStudioCommand.read(bytes, epoch: epoch)!)
         }
         func wait(_ description: String, until condition: () -> Bool) {
             let deadline = Date(timeIntervalSinceNow: 3)
@@ -63,9 +71,17 @@ enum PairedSlideGrantChecks {
     }
 
     static func run() throws {
+        try orderedInkSettlement()
+        try retireWaitingSteps()
+        try retireDuringDispatch()
+        for clear in [false, true] { try answerWithObservedBaseline(clear: clear) }
+        try blockedStepKeepsChoice()
+        try supersedeUnknownStep()
+        try delayedReturn()
         try clearOnSlideChange()
         try unresolvedSlide()
         try retirePendingObservation()
+        print("PASS slide ink on delayed forward and return, retained Clear/Keep across blocked arrows, stale callbacks and ordered drawing settlements")
         try requestAndReturn()
         try localStopAndOptOut()
         try replaceShare()
@@ -77,14 +93,152 @@ enum PairedSlideGrantChecks {
         print("PASS paired foreground slide control, retained menu actions, Retry during local picking, picker dismissal, fresh grants on return, Stop and opt-out")
     }
 
+    private static func orderedInkSettlement() throws {
+        let fixture = Fixture(), host = fixture.studio.host
+        fixture.player.position = "one"
+        fixture.request()
+        let grant = fixture.ready()
+        fixture.player.onStep = { [unowned fixture] direction in fixture.player.position = direction == .next ? "two" : "one" }
+        fixture.player.suspendNextPosition = true
+        try fixture.step(grant, fenced: true)
+        fixture.wait("Expected observation of the first fenced arrow.") { fixture.player.suspendedPosition != nil }
+        try fixture.step(grant, fenced: true) // A replay of an in-flight arrow cannot release the drawing surface.
+        try fixture.step(grant, 2, direction: .previous, fenced: true)
+        precondition(host.inkHolds.map(\.sequence) == [1, 2] && host.inkHolds.allSatisfy(\.held),
+                     "Both accepted arrows must hold drawing while the first observation is in flight.")
+        fixture.player.suspendedPosition?.resume(returning: "two")
+        fixture.player.suspendedPosition = nil
+        fixture.wait("Both confirmed changes must settle after their respective ink resets.") {
+            host.inkHolds.filter { !$0.held }.map(\.clears) == [1, 2]
+        }
+        precondition(host.inkHolds.allSatisfy { $0.epoch == fixture.epoch && $0.grant == grant })
+        precondition(host.inkHolds.filter { !$0.held }.map(\.sequence) == [1, 2])
+        fixture.leave()
+    }
+
+    private static func retireWaitingSteps() throws {
+        let fixture = Fixture(), host = fixture.studio.host
+        fixture.player.position = "one"
+        fixture.request()
+        let grant = fixture.ready()
+        fixture.player.suspendNextPosition = true
+        try fixture.step(grant, fenced: true)
+        fixture.wait("Expected suspended navigation before filling its queue.") { fixture.player.suspendedPosition != nil }
+        for sequence in 2...9 { try fixture.step(grant, UInt64(sequence), fenced: true) }
+        precondition(host.inkHolds.filter { !$0.held }.map(\.sequence) == [9], "A rate-limited arrow left the iPad holding its pen.")
+        // Keep the first read suspended across the wire's one-second rate window.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.05))
+        try fixture.step(grant, 10, fenced: true)
+        try fixture.step(grant, 11, fenced: true)
+        precondition(host.inkHolds.filter { !$0.held }.map(\.sequence) == [9, 11], "An arrow beyond the navigation queue was never settled.")
+        fixture.player.focused = false
+        fixture.foregroundChanged()
+        let released = host.inkHolds.filter { !$0.held }.map(\.sequence).sorted()
+        precondition(released == (1...11).map(UInt64.init), "A paused show must settle every waiting arrow once.")
+        fixture.player.suspendedPosition?.resume(returning: "two")
+        fixture.player.suspendedPosition = nil
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+        precondition(host.clearedEpochs.isEmpty && host.inkHolds.filter { !$0.held }.count == released.count)
+        fixture.leave()
+    }
+
+    private static func answerWithObservedBaseline(clear: Bool) throws {
+        let fixture = Fixture()
+        fixture.request() // The player cannot identify its starting slide.
+        let grant = fixture.ready()
+        fixture.player.onStep = { [unowned fixture] _ in fixture.player.position = "two" }
+        try fixture.step(grant)
+        fixture.wait("A missing starting slide requires a choice even when the destination is known.") { fixture.reply?.inkQuestion == 1 }
+        fixture.player.suspendNextPosition = true
+        fixture.wait("Expected a passive read during the open question.") { fixture.player.suspendedPosition != nil }
+        let reads = fixture.player.positionReads
+        try fixture.answer(grant, 1, clear: clear)
+        precondition(fixture.studio.host.clearedEpochs.count == (clear ? 1 : 0))
+        fixture.player.position = "three" // Mac jump before the next poll.
+        fixture.player.suspendedPosition?.resume(returning: "retired read")
+        fixture.player.suspendedPosition = nil
+        fixture.wait("Expected an observation of the Mac jump.") { fixture.player.positionReads > reads }
+        precondition(fixture.studio.host.clearedEpochs.count == (clear ? 2 : 1),
+                     "An answer discarded the known destination, or a retired result cleared the ink twice.")
+        fixture.leave()
+    }
+
+    private static func retireDuringDispatch() throws {
+        let fixture = Fixture()
+        fixture.player.position = "one"
+        fixture.request()
+        let grant = fixture.ready()
+        fixture.player.onStep = { [unowned fixture] _ in fixture.leave() }
+        try fixture.step(grant, fenced: true)
+        precondition(fixture.reply?.status == .awaitingMac && fixture.reply?.grant == nil)
+        precondition(fixture.studio.host.clearedEpochs.isEmpty && fixture.studio.host.inkHolds.map(\.held) == [true, false])
+    }
+
+    private static func blockedStepKeepsChoice() throws {
+        let fixture = Fixture()
+        fixture.request()
+        let grant = fixture.ready()
+        try fixture.step(grant, fenced: true)
+        // A blocked command may arrive before the first, successful step's position read completes.
+        fixture.player.stepOutcome = .boundary
+        try fixture.step(grant, 2, fenced: true)
+        fixture.wait("A boundary discarded the previous successful step's unanswered choice.") {
+            fixture.reply?.status == .boundary && fixture.reply?.inkQuestion == 1
+        }
+        fixture.player.stepOutcome = .controlsHidden
+        try fixture.step(grant, 3, fenced: true)
+        precondition(fixture.reply?.status == .controlsHidden && fixture.reply?.grant == grant && fixture.reply?.inkQuestion == 1)
+        precondition(fixture.studio.host.inkHolds.filter { !$0.held }.map(\.sequence).sorted() == [1, 2, 3])
+        try fixture.answer(grant, 1, clear: true)
+        try fixture.answer(grant, 1, clear: true)
+        precondition(fixture.reply?.status == .controlsHidden && fixture.reply?.inkQuestion == nil)
+        precondition(fixture.studio.host.clearedEpochs == [fixture.epoch])
+        fixture.leave()
+    }
+
+    private static func supersedeUnknownStep() throws {
+        let fixture = Fixture(), host = fixture.studio.host
+        fixture.request()
+        let grant = fixture.ready()
+        fixture.player.suspendNextPosition = true
+        try fixture.step(grant, fenced: true)
+        fixture.wait("Expected the first unobservable arrow.") { fixture.player.suspendedPosition != nil }
+        try fixture.step(grant, 2, fenced: true)
+        fixture.wait("The latest delivered arrow must own the fallback choice.") { fixture.reply?.inkQuestion == 2 }
+        precondition(host.inkHolds.filter { !$0.held }.map(\.sequence) == [1, 2])
+        fixture.player.suspendedPosition?.resume(returning: "retired slide")
+        fixture.player.suspendedPosition = nil
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+        precondition(fixture.reply?.inkQuestion == 2 && host.inkHolds.count == 4 && host.clearedEpochs.isEmpty)
+        fixture.leave()
+    }
+
+    private static func delayedReturn() throws {
+        let fixture = Fixture(), window = fixture.player
+        window.position = "one"
+        window.onStep = { [unowned window] direction in
+            // The audience is already on slide two, but its first two reads still describe slide one.
+            window.earlyPositions = direction == .next ? ["one", "one"] : []
+            window.position = direction == .next ? "two" : "one"
+        }
+        fixture.request()
+        let grant = fixture.ready()
+        try fixture.step(grant)
+        try fixture.step(grant, 2, direction: .previous)
+        fixture.wait("The queued return ran before the delayed intermediate slide could be observed.") {
+            fixture.studio.host.clearedEpochs == [fixture.epoch, fixture.epoch]
+        }
+        fixture.leave()
+    }
+
     private static func clearOnSlideChange() throws {
         let fixture = Fixture()
         fixture.player.position = "one"
         fixture.request()
         let grant = fixture.ready()
         // A build, or the first slide's Back button, can report success while the slide stays put.
-        try fixture.step(grant)
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.28))
+        try fixture.step(grant, fenced: true)
+        fixture.wait("A same-slide build must release drawing.") { fixture.studio.host.inkHolds.last?.held == false }
         precondition(fixture.studio.host.clearedEpochs.isEmpty)
         fixture.player.onStep = { direction in fixture.player.position = direction == .next ? "two" : "one" }
         try fixture.step(grant, 2)
@@ -105,29 +259,23 @@ enum PairedSlideGrantChecks {
         let fixture = Fixture()
         fixture.request()
         let grant = fixture.ready()
-        func answer(grant: UUID, sequence: UInt64, clear: Bool) throws {
-            let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
-            let payload = try JSONEncoder().encode(choice)
-            let bytes = try JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideInkChoice", epoch: fixture.epoch, payload: payload))
-            _ = fixture.slides.receive(LiveStudioCommand.read(bytes, epoch: fixture.epoch)!)
-        }
         try fixture.step(grant)
         fixture.wait("Unknown player position should leave a decision on the iPad.") { fixture.reply?.inkQuestion == 1 }
-        try answer(grant: UUID(), sequence: 1, clear: true)
-        try answer(grant: grant, sequence: 9, clear: true)
+        try fixture.answer(UUID(), 1, clear: true)
+        try fixture.answer(grant, 9, clear: true)
         precondition(fixture.reply?.inkQuestion == 1 && fixture.studio.host.clearedEpochs.isEmpty)
-        try answer(grant: grant, sequence: 1, clear: false)
+        try fixture.answer(grant, 1, clear: false)
         precondition(fixture.reply?.inkQuestion == nil && fixture.studio.host.clearedEpochs.isEmpty)
         try fixture.step(grant, 2)
         fixture.wait("Returning on the same player should also ask if its position is unknown.") { fixture.reply?.inkQuestion == 2 }
-        try answer(grant: grant, sequence: 1, clear: true)
-        try answer(grant: grant, sequence: 2, clear: true)
-        try answer(grant: grant, sequence: 2, clear: true)
+        try fixture.answer(grant, 1, clear: true)
+        try fixture.answer(grant, 2, clear: true)
+        try fixture.answer(grant, 2, clear: true)
         precondition(fixture.studio.host.clearedEpochs == [fixture.epoch], "A manual answer is valid once for one step.")
         try fixture.step(grant, 3)
         fixture.wait("Expected third question.") { fixture.reply?.inkQuestion == 3 }
         fixture.player.focused = false
-        try answer(grant: grant, sequence: 3, clear: true)
+        try fixture.answer(grant, 3, clear: true)
         precondition(fixture.studio.host.clearedEpochs == [fixture.epoch] && fixture.reply?.grant == nil)
         fixture.leave()
     }

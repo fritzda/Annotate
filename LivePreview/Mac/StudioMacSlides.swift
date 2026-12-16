@@ -264,12 +264,26 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         case "studio.slideLeave":
             if studio.host.activeDisplayEpoch == command.epoch { requestedEpoch = nil; disarm(.awaitingMac) }
         case "studio.slideStep":
-            guard let payload = command.payload, let step = SlideStep.read(payload), session.grant == step.grant,
-                  studio.host.activeDisplayEpoch == command.epoch, let approval, approval.scope.epoch == command.epoch else { return true }
+            guard let payload = command.payload, let step = SlideStep.read(payload) else { return true }
+            guard studio.host.activeDisplayEpoch == command.epoch, session.grant == step.grant,
+                  let approval, approval.scope.epoch == command.epoch else {
+                holdInk(false, for: step, epoch: command.epoch)
+                return true
+            }
             refreshApproval()
-            guard session.accept(step, epoch: command.epoch, now: ProcessInfo.processInfo.systemUptime) else { return true }
+            // A replay of a still-running step shares its original hold and settlement.
+            if session.grant == step.grant, step.sequence <= session.sequence { return true }
+            guard session.accept(step, epoch: command.epoch, now: ProcessInfo.processInfo.systemUptime) else {
+                holdInk(false, for: step, epoch: command.epoch)
+                return true
+            }
+            holdInk(true, for: step, epoch: command.epoch)
             if let inkMonitor { inkMonitor.step(step) }
-            else { _ = deliver(step, to: approval.window) }
+            else {
+                let outcome = approval.window.step(step.direction)
+                if session.grant == step.grant, liveScope == approval.scope { reportStep(outcome) }
+                holdInk(false, for: step, epoch: command.epoch)
+            }
         case "studio.slideInkChoice":
             guard let payload = command.payload, let choice = SlideInkChoice.read(payload),
                   requestedEpoch == command.epoch, session.grant == choice.grant else { return true }
@@ -280,23 +294,27 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         return true
     }
 
-    private func deliver(_ step: SlideStep, to window: any SlideControllingWindow) -> SlideAccess {
-        let outcome = window.step(step.direction)
+    private func holdInk(_ held: Bool, for step: SlideStep, epoch: UUID) {
+        guard step.inkFence == true else { return }
+        studio.host.setSlideInkHeld(held, epoch: epoch, grant: step.grant, sequence: step.sequence)
+    }
+
+    private func reportStep(_ outcome: SlideAccess) {
         if outcome.keepsGrant { report(outcome) }
         else if outcome == .focusChanged { pause("Focus moved before the approved window could receive the step.") }
         else { disarm(outcome) }
-        return outcome
     }
 
     private func startMonitoring(position: String? = nil) {
         guard inkMonitor == nil, let approval, let grant = session.grant, requestedEpoch == approval.scope.epoch else { return }
         let scope = approval.scope
-        let target = approval.window
-        inkMonitor = SlideInkMonitor(window: target, position: position, isCurrent: { [weak self] in
+        inkMonitor = SlideInkMonitor(window: approval.window, position: position, isCurrent: { [weak self] in
             guard let self else { return false }
             return session.grant == grant && requestedEpoch == scope.epoch && liveScope == scope &&
                 studio.host.pairedSlidesAllowed != false && permitted()
-        }, deliver: { [weak self] in self?.deliver($0, to: target) ?? .focusChanged }, clear: { [weak self] in
+        }, reportStep: { [weak self] in self?.reportStep($0) }, settled: { [weak self] in
+            self?.holdInk(false, for: $0, epoch: scope.epoch)
+        }, clear: { [weak self] in
             self?.studio.host.clearInkForSlideChange(epoch: scope.epoch)
         }, questionChanged: { [weak self] in
             guard let self, session.grant == grant else { return }
@@ -471,8 +489,9 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     private func send(_ result: SlideAccess, grant: UUID?) {
+        let question = result.keepsGrant ? inkMonitor?.question : nil
         let reply = SlideAccessReply(status: result, grant: grant, paired: studio.host.pairedSlidesAllowed == nil ? nil : true,
-                                     inkQuestion: result == .ready ? inkMonitor?.question : nil)
+                                     inkQuestion: question, inkFence: grant != nil && question == nil ? true : nil)
         studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
     }
 

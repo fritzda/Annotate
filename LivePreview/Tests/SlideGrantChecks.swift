@@ -2,12 +2,23 @@ import AppKit
 
 @MainActor final class LiveStudioMac {
     @MainActor final class Host {
+        struct InkHold {
+            let held: Bool
+            let epoch: UUID
+            let grant: UUID
+            let sequence: UInt64
+            let clears: Int
+        }
         var activeDisplayEpoch: UUID? = UUID()
         var cursorDisplayEpoch: UUID?
         var pairedSlidesAllowed: Bool?
         var pairedControlShareID: UUID?
         var clearedEpochs: [UUID] = []
+        var inkHolds: [InkHold] = []
         func clearInkForSlideChange(epoch: UUID) { clearedEpochs.append(epoch) }
+        func setSlideInkHeld(_ held: Bool, epoch: UUID, grant: UUID, sequence: UInt64) {
+            inkHolds.append(InkHold(held: held, epoch: epoch, grant: grant, sequence: sequence, clears: clearedEpochs.count))
+        }
         func requestControlAccessibility() {}
         var activeScreen: NSScreen? { nil }
         init() { cursorDisplayEpoch = activeDisplayEpoch }
@@ -39,6 +50,8 @@ import AppKit
         var resumeChecks = 0
         var actions = [SlideDirection]()
         var position: String?
+        var earlyPositions: [String] = []
+        var stepOutcome: SlideAccess = .ready
         var onStep: ((SlideDirection) -> Void)?
         var positionReads = 0
         var suspendNextPosition = false
@@ -49,7 +62,7 @@ import AppKit
                 suspendNextPosition = false
                 return await withCheckedContinuation { suspendedPosition = $0 }
             }
-            return position
+            return earlyPositions.isEmpty ? position : earlyPositions.removeFirst()
         }
         var location: SlideWindowObservation?
         var stability = SlideWindowStability()
@@ -73,7 +86,7 @@ import AppKit
         func step(_ direction: SlideDirection) -> SlideAccess {
             actions.append(direction)
             onStep?(direction)
-            return .ready
+            return stepOutcome
         }
     }
 
