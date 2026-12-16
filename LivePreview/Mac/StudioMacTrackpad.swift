@@ -152,12 +152,6 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         session.arm(id, epoch: epoch)
         target = chosen
         sendGrant(id, name: chosen.name)
-        if scope == 0, let window = displayButton.window, let screen = studio.host.activeScreen,
-           window.frame.intersects(screen.frame) {
-            // Capture excludes this window, but WindowServer still hits it until it is put away.
-            // orderOut keeps sharing alive. The menu bar retains both Show and Stop.
-            window.orderOut(nil)
-        }
         watch = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }

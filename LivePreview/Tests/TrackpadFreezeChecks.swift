@@ -29,8 +29,19 @@ final class LiveStudioMac {
 }
 @main @MainActor
 private enum TrackpadFreezeChecks {
+    // The unshown window has coordinates on the shared display. Record ordering without calling WindowServer.
+    private final class SharingWindowSpy: NSWindow {
+        var orders = [String]()
+        override func orderOut(_ sender: Any?) { orders.append("orderOut") }
+        override func orderFront(_ sender: Any?) { orders.append("orderFront") }
+        override func orderBack(_ sender: Any?) { orders.append("orderBack") }
+        override func makeKey() { orders.append("makeKey") }
+        override func makeKeyAndOrderFront(_ sender: Any?) { orders.append("makeKeyAndOrderFront") }
+        override func miniaturize(_ sender: Any?) { orders.append("miniaturize") }
+    }
+
     static func main() throws {
-        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.prohibited)
         for (peer, display) in [
             ("Classroom iPad", "Built-in Retina Display"),
             (String(repeating: "Classroom iPad ", count: 6), String(repeating: "Presentation Display ", count: 5))
@@ -52,7 +63,7 @@ private enum TrackpadFreezeChecks {
             precondition(sheet.buttons[0].keyEquivalent == "\r" && sheet.buttons[1].keyEquivalent.isEmpty)
         }
         let studio = LiveStudioMac(), host = studio.host
-        precondition(host.activeScreen != nil, "Run the cursor test from a logged-in Mac session")
+        guard let screen = host.activeScreen else { preconditionFailure("Run the cursor test from a logged-in Mac session") }
         let epoch = host.activeDisplayEpoch!
         var permitsPosting = false, permissionRequests = 0
         let permissions = StudioMacTrackpad.Permissions(trusted: { true }, mayPost: { permitsPosting },
@@ -63,9 +74,18 @@ private enum TrackpadFreezeChecks {
             sheets.append(alert)
             responses.append(reply)
         }
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 220), styleMask: [.borderless],
-                              backing: .buffered, defer: false)
+        let window = SharingWindowSpy(contentRect: CGRect(x: screen.frame.midX - 200, y: screen.frame.midY - 110,
+                                                          width: 400, height: 220),
+                                      styleMask: [.borderless], backing: .buffered, defer: true)
         window.contentView = cursor.displayButton
+        let initialFrame = window.frame
+        precondition(initialFrame.intersects(screen.frame) && !window.isVisible)
+        var unexpectedWindowChanges = [String]()
+        func checkWindow(_ approval: String) {
+            if window.frame != initialFrame { unexpectedWindowChanges.append("\(approval) moved the sharing window") }
+            unexpectedWindowChanges += window.orders.map { "\(approval) called \($0)" }
+            window.orders.removeAll()
+        }
         let request = LiveStudioCommand(kind: "studio.trackpadRequest", epoch: epoch)
         func freeze() {
             host.cursorDisplayEpoch = nil
@@ -117,6 +137,7 @@ private enum TrackpadFreezeChecks {
         answer(2)
         let first = grants()
         precondition(first.count == 1 && cursor.displayButton.state == .on)
+        checkWindow("Request sheet")
         freeze()
         precondition(cursor.displayButton.state == .off && !cursor.displayButton.isEnabled)
         let reason = try JSONDecoder().decode(TrackpadAccessStatus.self, from: studio.sent.last!.payload!)
@@ -127,6 +148,7 @@ private enum TrackpadFreezeChecks {
         NSApp.sendAction(action, to: cursor.displayButton.target, from: cursor.displayButton)
         let rearmed = grants()
         precondition(rearmed.count == 2 && rearmed[0] != rearmed[1])
+        checkWindow("Local checkbox")
         freeze()
         resume()
         precondition(cursor.receive(request) && sheets.count == 4)
@@ -137,7 +159,22 @@ private enum TrackpadFreezeChecks {
                      "Freezing and resuming should honor the Mac user's Keep Off choice")
         NSApp.sendAction(action, to: cursor.displayButton.target, from: cursor.displayButton)
         precondition(grants().count == 3, "The local Mac user can enable control after choosing Keep Off")
+        checkWindow("Local checkbox after Keep Off")
         cursor.displayChanged()
-        print("PASS frozen video cancels a Mac sheet, pending Accessibility approval and an armed cursor; resumed local approval issues a fresh grant")
+
+        permitsPosting = false
+        NSApp.sendAction(action, to: cursor.displayButton.target, from: cursor.displayButton)
+        precondition(permissionRequests == 2 && grants().count == 3)
+        permitsPosting = true
+        let deadline = Date(timeIntervalSinceNow: 3)
+        while grants().count == 3 && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        precondition(grants().count == 4 && cursor.displayButton.state == .on, "Pending local approval did not arm the cursor")
+        checkWindow("Deferred Accessibility")
+        precondition(host.windowReveals == 1, "Only the explicit Review action should have revealed the sharing window")
+        precondition(unexpectedWindowChanges.isEmpty, unexpectedWindowChanges.joined(separator: ", "))
+        cursor.displayChanged()
+        print("PASS cursor revocation and fresh grants; sheet, checkbox and deferred approval preserve sharing window placement and order")
     }
 }
