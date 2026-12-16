@@ -108,7 +108,7 @@ struct SlideAccessReply: Codable {
     static func read(_ bytes: Data) -> Self? {
         guard bytes.count <= 128, let reply = try? JSONDecoder().decode(Self.self, from: bytes),
               (reply.grant != nil) == reply.status.keepsGrant,
-              reply.inkQuestion == nil || (reply.status == .ready && reply.inkQuestion != 0) else { return nil }
+              reply.inkQuestion == nil || (reply.status.keepsGrant && reply.inkQuestion != 0) else { return nil }
         return reply
     }
 }

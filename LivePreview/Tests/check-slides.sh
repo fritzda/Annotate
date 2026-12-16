@@ -31,3 +31,4 @@ xcrun swiftc "$@" "$base/Shared/LiveInk.swift" "$base/Shared/LiveStudioCommand.s
     "$base/Mac/SlideInkMonitor.swift" "$base/Mac/StudioMacSlides.swift" "$base/Tests/SlideWindowTransitionChecks.swift" "$base/Tests/PairedSlideGrantChecks.swift" \
     "$base/Tests/SlideGrantChecks.swift" -o "$out/SlideGrantChecks"
 "$out/SlideGrantChecks"
+sh "$base/Tests/check-slide-ink.sh" "$out/ink"

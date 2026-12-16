@@ -69,8 +69,8 @@ private enum SlideNavigationLayoutChecks {
         func exports() -> [Data] {
             [nil, picture].map { capture.renderPNG(in: studio.canvas.bounds, desktop: $0, scale: 0.25) }
         }
-        func status(_ access: SlideAccess, grant: UUID? = nil, paired: Bool? = nil) throws {
-            let payload = try JSONEncoder().encode(SlideAccessReply(status: access, grant: grant, paired: paired))
+        func status(_ access: SlideAccess, grant: UUID? = nil, paired: Bool? = nil, question: UInt64? = nil) throws {
+            let payload = try JSONEncoder().encode(SlideAccessReply(status: access, grant: grant, paired: paired, inkQuestion: question))
             try controller.receiveControl(JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: payload)))
         }
 
@@ -141,12 +141,29 @@ private enum SlideNavigationLayoutChecks {
                     checkHits(root, studio, strip, previous, next, events)
                     checkMapping(studio, in: root)
                 }
+                try status(.boundary, grant: UUID(), paired: true, question: 1)
+                let choices = ["studio.clearSlideMarks", "studio.keepSlideMarks"].map { find($0, in: strip) as! UIButton }
+                let guidance = find("studio.slideGuidance", in: strip) as! UILabel
+                if category.isAccessibilityCategory {
+                    guidance.font = guidance.font.withSize(40)
+                    for button in choices { button.titleLabel!.font = button.titleLabel!.font.withSize(52) }
+                }
+                layout()
+                precondition(guidance.text == "Did the slide change?" && studio.surface.bounds.height > 100)
+                for button in choices {
+                    let box = button.convert(button.bounds, to: root)
+                    precondition(button.superview?.isHidden == false && box.width >= 44 && box.height >= 44)
+                    precondition(root.bounds.contains(box) && box.minY >= studio.surface.convert(studio.surface.bounds, to: root).maxY)
+                    let label = button.titleLabel!
+                    let fitted = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+                    precondition(label.bounds.width > 0 && label.bounds.height + 1 >= fitted.height, "Slide ink choice title is clipped")
+                    for event in events { precondition(event.hit(at: CGPoint(x: box.midX, y: box.midY))?.isDescendant(of: button) == true) }
+                }
                 try status(.automation, paired: true)
                 layout()
                 guard let retry = find("studio.retrySlideControl", in: strip) as? UIButton, !retry.isHidden else {
                     preconditionFailure("The iPad needs a Retry button for a paired slideshow lookup failure")
                 }
-                let guidance = find("studio.slideGuidance", in: strip) as! UILabel
                 precondition(guidance.adjustsFontForContentSizeCategory && retry.titleLabel!.adjustsFontForContentSizeCategory)
                 if category.isAccessibilityCategory {
                     // Unattached Catalyst font metrics keep desktop sizes. Stress the production constraints at iPad accessibility sizes.
