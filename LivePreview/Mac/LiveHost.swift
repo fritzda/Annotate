@@ -386,16 +386,16 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func setSlideInkHeld(_ held: Bool, epoch: UUID, grant: UUID, sequence: UInt64) {
+    func setSlideInkHeld(_ held: Bool, epoch: UUID, grant: UUID, sequence: UInt64, choiceID: UUID? = nil) {
         guard activeDisplayEpoch == epoch, let link else { return }
-        let key = SlideInkSettlement(grant: grant, sequence: sequence)
+        let key = SlideInkSettlement(grant: grant, sequence: sequence, choiceID: choiceID)
         if held {
             if heldSlideSteps.isEmpty { activeOverlay?.setSlideInkHeld(true) }
             heldSlideSteps.insert(key)
         } else {
             heldSlideSteps.remove(key)
             if heldSlideSteps.isEmpty { activeOverlay?.setSlideInkHeld(false) }
-            // A rate-limited or stale arrow was held on its iPad before the Mac rejected it.
+            // The iPad holds even an arrow or Clear choice that the Mac subsequently rejects.
             let receipt = LiveStudioCommand(kind: "studio.slideInkSettled", epoch: epoch, payload: try? JSONEncoder().encode(key))
             if let bytes = try? JSONEncoder().encode(receipt) { link.sendControl(bytes) }
         }

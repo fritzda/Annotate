@@ -52,8 +52,8 @@ enum PairedSlideGrantChecks {
             let bytes = try JSONSerialization.data(withJSONObject: fields)
             _ = slides.receive(LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: bytes))
         }
-        func answer(_ grant: UUID, _ sequence: UInt64, clear: Bool) throws {
-            let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
+        func answer(_ grant: UUID, _ sequence: UInt64, clear: Bool, choiceID: UUID? = nil) throws {
+            let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear, choiceID: choiceID)
             let payload = try JSONEncoder().encode(choice)
             let bytes = try JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideInkChoice", epoch: epoch, payload: payload))
             _ = slides.receive(LiveStudioCommand.read(bytes, epoch: epoch)!)
@@ -71,6 +71,7 @@ enum PairedSlideGrantChecks {
     }
 
     static func run() throws {
+        try settleManualClear()
         try orderedInkSettlement()
         try retireWaitingSteps()
         try retireDuringDispatch()
@@ -91,6 +92,27 @@ enum PairedSlideGrantChecks {
         for reason in [Retirement.stop, .optOut, .display] { cancelOpenPicker(reason) }
         for reason in Retirement.allCases { try cancelPending(reason) }
         print("PASS paired foreground slide control, retained menu actions, Retry during local picking, picker dismissal, fresh grants on return, Stop and opt-out")
+    }
+
+    private static func settleManualClear() throws {
+        let fixture = Fixture(), host = fixture.studio.host
+        fixture.request()
+        let grant = fixture.ready()
+        try fixture.step(grant, fenced: true)
+        fixture.wait("Expected an unobservable step.") { fixture.reply?.inkQuestion == 1 }
+        guard fixture.reply?.choiceFence == true else { print("FAIL: the host did not offer a fenced Clear"); exit(1) }
+        let choice = UUID()
+        try fixture.answer(grant, 1, clear: true, choiceID: choice)
+        let events = host.inkHolds.filter { $0.choiceID == choice }
+        precondition(events.map(\.held) == [true, false] && events.map(\.clears) == [0, 1],
+                     "The choice receipt must follow the reset on the approved display.")
+        let stale = UUID()
+        try fixture.answer(grant, 1, clear: true, choiceID: stale)
+        precondition(host.inkHolds.last?.choiceID == stale && host.inkHolds.last?.held == false && host.clearedEpochs == [fixture.epoch])
+        fixture.leave()
+        let retired = UUID()
+        try fixture.answer(grant, 1, clear: true, choiceID: retired)
+        precondition(host.inkHolds.last?.choiceID == retired && host.inkHolds.last?.held == false && host.clearedEpochs == [fixture.epoch])
     }
 
     private static func orderedInkSettlement() throws {

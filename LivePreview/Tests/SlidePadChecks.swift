@@ -158,14 +158,27 @@ import UIKit
         precondition(studio.slideInkHeld)
         try settle(1, choice)
         precondition(!studio.slideInkHeld)
+        (view("studio.nextSlide", in: column) as! UIButton).sendActions(for: .touchUpInside)
         try status(["inkQuestion": 2, "choiceFence": true])
-        (view("studio.keepSlideMarks", in: column) as! UIButton).sendActions(for: .touchUpInside)
+        clear.sendActions(for: .touchUpInside)
+        let overlapping = try JSONSerialization.jsonObject(with: studio.sent.last!.payload!) as! [String: Any]
+        try settle(2)
+        precondition(studio.slideInkHeld, "The arrow completed after the presenter tapped Clear.")
+        try settle(2, overlapping["choiceID"] as? String)
         precondition(!studio.slideInkHeld)
         try status(["inkQuestion": 3, "choiceFence": true])
+        (view("studio.keepSlideMarks", in: column) as! UIButton).sendActions(for: .touchUpInside)
+        precondition(!studio.slideInkHeld)
+        try status(["inkQuestion": 4])
+        clear.sendActions(for: .touchUpInside)
+        let legacy = try JSONSerialization.jsonObject(with: studio.sent.last!.payload!) as! [String: Any]
+        precondition(!studio.slideInkHeld && legacy["choiceID"] == nil, "A previous host cannot acknowledge a Clear choice.")
+        try status(["inkQuestion": 5, "choiceFence": true])
         clear.sendActions(for: .touchUpInside)
         let deadline = Date(timeIntervalSinceNow: 10)
         while studio.slideInkHeld && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04)) }
         precondition(!studio.slideInkHeld && studio.controller.recoveries == [epoch], "A lost Clear receipt must obtain a fresh display baseline.")
+        print("PASS manual Clear, overlapping and stale receipts, compatible Keep, earlier hosts and lost-choice recovery")
     }
 
     private static func checkInkChoice() throws {

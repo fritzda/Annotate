@@ -7,6 +7,7 @@ import AppKit
             let epoch: UUID
             let grant: UUID
             let sequence: UInt64
+            let choiceID: UUID?
             let clears: Int
         }
         var activeDisplayEpoch: UUID? = UUID()
@@ -16,8 +17,8 @@ import AppKit
         var clearedEpochs: [UUID] = []
         var inkHolds: [InkHold] = []
         func clearInkForSlideChange(epoch: UUID) { clearedEpochs.append(epoch) }
-        func setSlideInkHeld(_ held: Bool, epoch: UUID, grant: UUID, sequence: UInt64) {
-            inkHolds.append(InkHold(held: held, epoch: epoch, grant: grant, sequence: sequence, clears: clearedEpochs.count))
+        func setSlideInkHeld(_ held: Bool, epoch: UUID, grant: UUID, sequence: UInt64, choiceID: UUID? = nil) {
+            inkHolds.append(InkHold(held: held, epoch: epoch, grant: grant, sequence: sequence, choiceID: choiceID, clears: clearedEpochs.count))
         }
         func requestControlAccessibility() {}
         var activeScreen: NSScreen? { nil }

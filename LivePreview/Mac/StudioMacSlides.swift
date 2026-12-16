@@ -285,10 +285,24 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
                 holdInk(false, for: step, epoch: command.epoch)
             }
         case "studio.slideInkChoice":
-            guard let payload = command.payload, let choice = SlideInkChoice.read(payload),
-                  requestedEpoch == command.epoch, session.grant == choice.grant else { return true }
+            guard let payload = command.payload, let choice = SlideInkChoice.read(payload) else { return true }
+            let choiceID = choice.clear ? choice.choiceID : nil
+            defer {
+                // A retired or superseded choice still releases its own iPad hold. A successful
+                // Clear queues its reset on this same reliable stream before the receipt.
+                if let choiceID {
+                    studio.host.setSlideInkHeld(false, epoch: command.epoch, grant: choice.grant,
+                                                sequence: choice.sequence, choiceID: choiceID)
+                }
+            }
+            guard requestedEpoch == command.epoch, session.grant == choice.grant else { return true }
             refreshApproval()
-            if session.grant == choice.grant { inkMonitor?.resolve(choice) }
+            guard session.grant == choice.grant, let inkMonitor, inkMonitor.question == choice.sequence else { return true }
+            if let choiceID {
+                studio.host.setSlideInkHeld(true, epoch: command.epoch, grant: choice.grant,
+                                            sequence: choice.sequence, choiceID: choiceID)
+            }
+            inkMonitor.resolve(choice)
         default: return false
         }
         return true
@@ -491,7 +505,8 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private func send(_ result: SlideAccess, grant: UUID?) {
         let question = result.keepsGrant ? inkMonitor?.question : nil
         let reply = SlideAccessReply(status: result, grant: grant, paired: studio.host.pairedSlidesAllowed == nil ? nil : true,
-                                     inkQuestion: question, inkFence: grant != nil && question == nil ? true : nil)
+                                     inkQuestion: question, inkFence: grant != nil && question == nil ? true : nil,
+                                     choiceFence: question != nil && inkMonitor?.offersChoiceFence == true ? true : nil)
         studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
     }
 

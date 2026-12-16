@@ -5,6 +5,7 @@ import Foundation
 final class SlideInkMonitor {
     private struct Question {
         let sequence: UInt64
+        let supportsInkFence: Bool
         var observedPosition: String?
     }
 
@@ -21,6 +22,7 @@ final class SlideInkMonitor {
     private var nextPoll = ContinuousClock.now
     private var pendingQuestion: Question?
     var question: UInt64? { pendingQuestion?.sequence }
+    var offersChoiceFence: Bool { pendingQuestion?.supportsInkFence == true }
 
     init(window: any SlideControllingWindow, position: String?, isCurrent: @escaping () -> Bool,
          reportStep: @escaping (SlideAccess) -> Void, settled: @escaping (SlideStep) -> Void, clear: @escaping () -> Void,
@@ -121,7 +123,7 @@ final class SlideInkMonitor {
                 dismissQuestion()
                 clear()
             } else if let step, observed == nil || previous == nil {
-                pendingQuestion = Question(sequence: step.sequence, observedPosition: observed)
+                pendingQuestion = Question(sequence: step.sequence, supportsInkFence: step.inkFence == true, observedPosition: observed)
                 questionChanged()
             } else if let observed {
                 pendingQuestion?.observedPosition = observed
