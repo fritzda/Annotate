@@ -33,6 +33,7 @@ enum SlideControlChecks {
         checkCommands()
         try checkHostPlayback()
         checkNativePositions()
+        checkPowerPointAudienceLayout()
         await checkPositionWorker()
         try await checkAutomationConsent()
         print("PASS slide grants, player-scoped Google and native slide positions, bounded observation, and document-addressed navigation")
@@ -50,7 +51,7 @@ enum SlideControlChecks {
             }
         }
         for await _ in started.stream { break }
-        let overlapping = await SlidePositionReader.sample { preconditionFailure("Do not queue reads from a replaced grant") }
+        let overlapping: String? = await SlidePositionReader.sample { preconditionFailure("Do not queue reads from a replaced grant") }
         precondition(overlapping == nil)
         oldGrant.cancel()
         finish.signal()
@@ -275,17 +276,19 @@ enum SlideControlChecks {
         for player in [NativeSlideShow.Player.keynote, .powerPoint] {
             var value = NSAppleEventDescriptor(int32: 21)
             var playing = true, replaced = false, changesDuringRead = false, embedded = false, ownerChanges = false
-            var build: Int32 = 1
-            func sample(hostHandoff: Bool = false) -> String? {
+            var showPosition: Int32 = 1
+            var noSlideReference = false, malformedReference = false
+            func sample(hostHandoff: Bool = false, layoutOrdinal: Int32? = nil) -> String? {
                 var sawPosition = false
-                return try? NativeSlideShow.readPosition(player, document: deck, identity: "fixture", hostHandoff: hostHandoff) { term, owner in
+                func get(_ term: String, _ owner: NSAppleEventDescriptor) throws -> NSAppleEventDescriptor {
                     switch (player, term) {
                     case (.powerPoint, "Actv"):
                         precondition(property(owner, "pSSw")?.data == deck.data)
                         return NSAppleEventDescriptor(boolean: playing)
                     case (.powerPoint, "ScSp"):
                         // Playback permission behind the host can depend on show position. It is not a page ID.
-                        return NSAppleEventDescriptor(int32: build)
+                        if layoutOrdinal != nil { sawPosition = true }
+                        return NSAppleEventDescriptor(int32: showPosition)
                     case (.powerPoint, "fNam"):
                         if owner.data == slideOwner.data {
                             return NSAppleEventDescriptor(string: embedded || ownerChanges && sawPosition ? "embedded" : "fixture")
@@ -299,6 +302,8 @@ enum SlideControlChecks {
                         precondition(owner.forKeyword(AEKeyword(keyAEKeyData))?.int32Value == 1)
                     case (.powerPoint, "pSLD"):
                         precondition(property(owner, "PSSv").flatMap { property($0, "pSSw") }?.data == deck.data)
+                        if noSlideReference { throw NativeSlideShow.Failure.system(-1728) }
+                        if malformedReference { return NSAppleEventDescriptor(string: "slide") }
                         return displayed
                     case (.powerPoint, "SlID"):
                         precondition(owner.data == displayed.data)
@@ -312,9 +317,15 @@ enum SlideControlChecks {
                     }
                     return NSAppleEventDescriptor(string: replaced || changesDuringRead && sawPosition ? "other" : "fixture")
                 }
+                if let layoutOrdinal {
+                    let valid = try? NativeSlideShow.confirmsPowerPointOrdinal(layoutOrdinal, document: deck, identity: "fixture",
+                                                                              hostHandoff: hostHandoff, get: get)
+                    return valid == true ? String(layoutOrdinal) : nil
+                }
+                return try? NativeSlideShow.readPosition(player, document: deck, identity: "fixture", hostHandoff: hostHandoff, get: get)
             }
             precondition(sample() == "21", "The playing slide in the approved document supplies its position")
-            build = 2
+            showPosition = 2
             precondition(sample() == "21", "An animation/build stays on its slide")
             value = NSAppleEventDescriptor(int32: 39)
             precondition(sample() == "39")
@@ -327,18 +338,28 @@ enum SlideControlChecks {
             precondition(sample() == nil, "Discard a reply if the playing document changed during a read")
             changesDuringRead = false
             if player == .powerPoint {
+                precondition(sample(layoutOrdinal: 2) == "2" && sample(layoutOrdinal: 1) == nil)
+                noSlideReference = true
+                precondition(sample(layoutOrdinal: 2) == "2" && sample() == nil)
+                noSlideReference = false
+                malformedReference = true
+                precondition(sample(layoutOrdinal: 2) == nil)
+                malformedReference = false
                 embedded = true
-                precondition(sample() == nil, "An embedded slideshow can reuse a slide ID from the approved document")
+                precondition(sample() == nil && sample(layoutOrdinal: 2) == nil, "An embedded slideshow can reuse the approved deck's numbers")
                 embedded = false
                 ownerChanges = true
                 precondition(sample() == nil, "The displayed slide's own document can change while the same window is playing")
                 ownerChanges = false
+                changesDuringRead = true
+                precondition(sample(layoutOrdinal: 2) == nil)
+                changesDuringRead = false
             }
             playing = false
             precondition(sample() == nil, "A selected slide in an editor is not a playing slide")
             if player == .powerPoint {
                 precondition(sample(hostHandoff: true) == "21")
-                build = 3
+                showPosition = 3
                 precondition(sample(hostHandoff: true) == "21")
             }
             playing = true
@@ -348,5 +369,40 @@ enum SlideControlChecks {
                 precondition(sample() == nil, "A missing or malformed player property is unobservable")
             }
         }
+    }
+
+    private static func checkPowerPointAudienceLayout() {
+        let app = AXUIElementCreateApplication(41_001), window = AXUIElementCreateApplication(41_002)
+        let layout = AXUIElementCreateApplication(41_003), other = AXUIElementCreateApplication(41_004)
+        let title = "PowerPoint Slide Show – [Workshop]"
+        let reader = PowerPointAudienceLayout(bundle: "com.microsoft.Powerpoint", title: title, app: app, window: window)!
+        precondition(PowerPointAudienceLayout(bundle: "com.microsoft.Powerpoint", title: "Workshop – PowerPoint", app: app, window: window) == nil)
+        precondition(PowerPointAudienceLayout(bundle: "com.apple.iWork.Keynote", title: title, app: app, window: window) == nil)
+        func ordinal(_ labels: [String], role: String = "AXLayoutArea", focus: AXUIElement = window, owner: AXUIElement = window) -> Int32? {
+            reader.ordinal { keys, node in
+                if CFEqual(app, node) { return [focus, layout] }
+                precondition(CFEqual(layout, node))
+                if keys.contains(kAXRoleAttribute) { return [role as NSString, owner] }
+                precondition(CFEqual(focus, window) && CFEqual(owner, window) && role == "AXLayoutArea",
+                             "Read labels only from the focused layout owned by this audience window")
+                return labels.map { $0 as NSString }
+            }
+        }
+        let one = "Slide 1 – One — slide control fixture", two = "Slide 2 – Two — slide control fixture"
+        precondition(ordinal([one, "", ""]) == 1 && ordinal(["", two, ""]) == 2 && ordinal(["", "", one]) == 1)
+        precondition(ordinal(["Slide 1 – Changed title during an animation", "", ""]) == 1)
+        precondition(ordinal([one, one, ""]) == 1 && ordinal([one, two, ""]) == nil)
+        for label in ["Slide Editor Pane, Slide 1 of 2 Slides", "Next Slide 1 – One", "Slide 0 – One", "Slide 01 – One",
+                      "Slide 3 of 5", "Slide 99999999999 – One", "Slide 3 – ", "Slide 1.2 – Build", ""] {
+            precondition(ordinal([label, "", ""]) == nil)
+        }
+        precondition(ordinal([one, "", ""], role: "AXTextArea") == nil)
+        precondition(ordinal([one, "", ""], focus: other) == nil && ordinal([one, "", ""], owner: other) == nil)
+        var source = NativeSlidePositionSource()
+        func choose(_ ordinal: String?, _ id: String?) -> String? { source.accept(source.read(layout: { ordinal }, scripted: { id })) }
+        precondition(choose(nil, nil) == nil && choose("1", "256") == "1")
+        precondition(choose(nil, "256") == nil && choose("2", "880") == "2" && choose("1", "256") == "1")
+        source = NativeSlidePositionSource()
+        precondition(choose(nil, "256") == "256" && choose("1", nil) == nil && choose("2", "880") == "880")
     }
 }

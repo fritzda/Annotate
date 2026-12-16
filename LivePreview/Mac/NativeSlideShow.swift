@@ -54,7 +54,7 @@ enum SlidePositionReader {
     private static let worker = DispatchQueue(label: "Annotate.SlidePosition", qos: .userInitiated)
     private static var busy = false
 
-    static func sample(_ read: @escaping @Sendable () -> String?) async -> String? {
+    static func sample<Value: Sendable>(_ read: @escaping @Sendable () -> Value?) async -> Value? {
         guard !busy, !Task.isCancelled else { return nil }
         busy = true
         defer { busy = false }
@@ -62,6 +62,25 @@ enum SlidePositionReader {
             worker.async { reply.resume(returning: read()) }
         }
         return Task.isCancelled ? nil : result
+    }
+}
+
+/// Slide IDs and audience page numbers use different numbering. Pin the first proven source to this show.
+struct NativeSlidePositionSource: Sendable {
+    enum Kind: Sendable { case layout, scripted }
+    struct Sample: Sendable { let kind: Kind; let position: String }
+    private var selected: Kind?
+
+    func read(layout: () -> String?, scripted: () -> String?) -> Sample? {
+        if selected != .scripted, let page = layout() { return Sample(kind: .layout, position: page) }
+        if selected != .layout, let id = scripted() { return Sample(kind: .scripted, position: id) }
+        return nil
+    }
+
+    mutating func accept(_ sample: Sample?) -> String? {
+        guard let sample, selected == nil || selected == sample.kind else { return nil }
+        selected = sample.kind
+        return sample.position
     }
 }
 
@@ -77,6 +96,7 @@ final class NativeSlideShow {
     private let identity: String
     let name: String
     private static let consent = SlideAutomationConsent()
+    private var positionSource = NativeSlidePositionSource()
 
     private init(_ player: Player, pid: pid_t, identity: String, name: String) {
         self.player = player
@@ -180,13 +200,45 @@ final class NativeSlideShow {
         return true
     }
 
-    func slidePosition(hostHandoff: Bool) async -> String? {
-        await SlidePositionReader.sample { [player, pid, identity, name] in
+    func slidePosition(hostHandoff: Bool, audienceOrdinal: @escaping @Sendable () -> Int32?) async -> String? {
+        let source = positionSource
+        let result = await SlidePositionReader.sample { [player, pid, identity, name] in
             // Construct descriptors on the sending thread. Only the resulting number leaves it.
             let document = Self.document(player, identity: identity, name: name)
             let sender = Sender(pid: pid, timeout: 0.20)
-            return try? Self.readPosition(player, document: document, identity: identity, hostHandoff: hostHandoff, get: sender.get)
+            return source.read {
+                guard player == .powerPoint, let ordinal = audienceOrdinal(),
+                      (try? Self.confirmsPowerPointOrdinal(ordinal, document: document, identity: identity,
+                                                           hostHandoff: hostHandoff, get: sender.get)) == true,
+                      audienceOrdinal() == ordinal else { return nil }
+                return String(ordinal)
+            } scripted: {
+                try? Self.readPosition(player, document: document, identity: identity, hostHandoff: hostHandoff, get: sender.get)
+            }
         }
+        return positionSource.accept(result)
+    }
+
+    nonisolated static func confirmsPowerPointOrdinal(_ ordinal: Int32, document: NSAppleEventDescriptor, identity: String,
+                                                      hostHandoff: Bool, get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws -> Bool {
+        let show = property("pSSw", of: document), view = property("PSSv", of: show)
+        guard ordinal > 0, try approvedPowerPointShow(show, identity: identity, hostHandoff: hostHandoff, get: get) else { return false }
+        // The Mac fixture exposes this number on its focused layout area and in its document-addressed show view.
+        guard try positiveInteger(get("ScSp", view)) == ordinal else { return false }
+        if let slide = try? get("pSLD", view), slide.descriptorType != typeNull {
+            guard slide.descriptorType == typeObjectSpecifier,
+                  slide.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == code("pSLD") else { return false }
+            if let owner = slide.forKeyword(AEKeyword(keyAEContainer)), owner.descriptorType != typeNull {
+                guard owner.descriptorType == typeObjectSpecifier, try get("fNam", owner).stringValue == identity else { return false }
+            }
+        }
+        return try approvedPowerPointShow(show, identity: identity, hostHandoff: hostHandoff, get: get)
+    }
+
+    private nonisolated static func approvedPowerPointShow(_ show: NSAppleEventDescriptor, identity: String, hostHandoff: Bool,
+                                                          get: (String, NSAppleEventDescriptor) throws -> NSAppleEventDescriptor) throws -> Bool {
+        try verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: get)
+        return try get("fNam", property("pptP", of: show)).stringValue == identity
     }
 
     nonisolated static func readPosition(_ player: Player, document: NSAppleEventDescriptor, identity: String, hostHandoff: Bool,
@@ -205,8 +257,7 @@ final class NativeSlideShow {
         case .powerPoint:
             let show = property("pSSw", of: document)
             func showingApprovedDeck() throws -> Bool {
-                try verifyPowerPointPlayback(show, namedHandoff: hostHandoff, get: get)
-                return try get("fNam", property("pptP", of: show)).stringValue == identity
+                try approvedPowerPointShow(show, identity: identity, hostHandoff: hostHandoff, get: get)
             }
             guard try showingApprovedDeck() else { return nil }
             let slide = try get("pSLD", property("PSSv", of: show))
@@ -218,8 +269,12 @@ final class NativeSlideShow {
             value = try get("SlID", slide)
             guard try get("fNam", owner).stringValue == identity, try showingApprovedDeck() else { return nil }
         }
+        return positiveInteger(value).map(String.init)
+    }
+
+    private nonisolated static func positiveInteger(_ value: NSAppleEventDescriptor) -> Int32? {
         guard [typeSInt16, typeSInt32, typeSInt64].contains(value.descriptorType), value.int32Value > 0 else { return nil }
-        return String(value.int32Value)
+        return value.int32Value
     }
 
     static func navigation(_ player: Player, _ direction: SlideDirection, pid: pid_t,

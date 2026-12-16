@@ -106,6 +106,7 @@ final class SlideWindow: SlideControllingWindow {
     private let web: AXUIElement?
     private let deckID: String?
     private let googlePosition: GoogleSlidePosition?
+    private let powerPointLayout: PowerPointAudienceLayout?
     private var native: NativeSlideShow?
     private var permitsPresenterConsole = false
     private var initialHostHandoff = false
@@ -123,6 +124,7 @@ final class SlideWindow: SlideControllingWindow {
         deckID = page?.deckID
         if let web, let page { googlePosition = GoogleSlidePosition(web: web, deck: page.deckID) }
         else { googlePosition = nil }
+        powerPointLayout = PowerPointAudienceLayout(bundle: running.bundleIdentifier, title: title, app: app, window: window)
     }
 
     static func capture(in display: CGRect) async throws -> SlideWindow? {
@@ -447,7 +449,7 @@ final class SlideWindow: SlideControllingWindow {
         let handoff = hasHostHandoff(initial)
         let value: String?
         if let googlePosition { value = await googlePosition.sample() }
-        else if let native { value = await native.slidePosition(hostHandoff: handoff) }
+        else if let native { value = await native.slidePosition(hostHandoff: handoff) { [powerPointLayout] in powerPointLayout?.ordinal() } }
         else { return nil }
         guard let value, !Task.isCancelled, !running.isTerminated else { return nil }
         let final = binding.read(window)
