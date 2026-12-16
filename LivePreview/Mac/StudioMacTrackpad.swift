@@ -20,6 +20,9 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
         let bounds: CGRect
         let pairedShare: UUID?
     }
+    private enum LocalAction {
+        case start(Display), stop(Display), review(Display, NSAlert)
+    }
     unowned let studio: LiveStudioMac
     private let directHost: Bool
     private let permissions: Permissions
@@ -78,52 +81,70 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let pending = item.tag == 0 ? requestSheet : nil
-        item.representedObject = pending
-        let active = activeScope == item.tag || waitingForPermission && item.tag == 0
-        if pending != nil { item.title = TrackpadAccessStatus.reviewMenuTitle }
-        else if waitingForPermission && item.tag == 0 { item.title = "Cancel iPad Cursor Request" }
-        else if active { item.title = "Stop iPad Cursor in " + (target?.name ?? "") }
-        else {
+        let action = currentDisplay.map { localAction(for: item.tag, on: $0) }
+        item.representedObject = action
+        item.state = .off
+        switch action {
+        case .review: item.title = TrackpadAccessStatus.reviewMenuTitle
+        case .stop:
+            item.title = waitingForPermission ? "Cancel iPad Cursor Request" : "Stop iPad Cursor in " + (target?.name ?? "")
+            item.state = .on
+        default:
             let verb = needsLocalApproval ? "Allow" : "Start"
             item.title = verb + (item.tag == 0 ? " iPad Cursor on Shared Display" : " iPad Cursor in Frontmost Window")
         }
-        item.state = active ? .on : .off
-        return currentDisplay != nil
+        return action != nil
     }
 
-    @objc private func toggleSharedDisplay() { toggleScope(0) }
+    private func localAction(for scope: Int, on display: Display) -> LocalAction {
+        if scope == 0, display.pairedShare == nil, requestEpoch == display.epoch, let requestSheet { return .review(display, requestSheet) }
+        if approvedDisplay == display, activeScope == scope || scope == 0 && waitingForPermission { return .stop(display) }
+        return .start(display)
+    }
+
+    @objc private func toggleSharedDisplay() {
+        guard let display = currentDisplay else { updateDisplayButton(); return }
+        perform(localAction(for: 0, on: display), scope: 0)
+    }
+
     @objc private func toggle(_ sender: NSMenuItem) {
-        // A menu opened for Review can outlive the sheet, even within the same display epoch.
-        if let reviewed = sender.representedObject as? NSAlert, reviewed !== requestSheet { return }
-        toggleScope(sender.tag)
+        guard let action = sender.representedObject as? LocalAction else { return }
+        perform(action, scope: sender.tag)
     }
 
-    private func toggleScope(_ scope: Int) {
-        if scope == 0, requestSheet != nil {
-            guard studio.link != nil, let epoch = studio.host.cursorDisplayEpoch, requestEpoch == epoch else { return }
+    private func perform(_ action: LocalAction, scope: Int) {
+        switch action {
+        case .review(let display, let sheet):
+            guard currentDisplay == display, requestSheet === sheet else { return }
+            updateDisplayButton()
             studio.host.reveal()
-            return
+        case .stop(let display):
+            if let share = display.pairedShare {
+                // The same Mac share can outlive the iPad connection.
+                guard studio.host.pairedControlShareID == share, studio.host.pairedCursorAllowed != false else { return }
+                stoppedShare = share
+            } else {
+                guard studio.link != nil, studio.host.pairedCursorAllowed == nil,
+                      studio.host.activeDisplayEpoch == display.epoch else { return }
+                declinedEpoch = display.epoch
+            }
+            dismissRequest()
+            disarm(status: .declined, notify: true)
+        case .start(let display):
+            // A displayed Start may arrive after the iPad started control or a legacy approval sheet opened.
+            guard currentDisplay == display, case .start = localAction(for: scope, on: display) else { return }
+            dismissRequest()
+            disarm()
+            guard directHost else {
+                report(.directHost)
+                explain("Use the directly distributed Annotate Live host for Mac cursor control.")
+                return
+            }
+            declinedEpoch = nil
+            // A local window-only choice must not turn into display-wide access if capture fails or focus changes.
+            stoppedShare = scope == 1 ? display.pairedShare : nil
+            start(scope, on: display)
         }
-        let ending = activeScope == scope || scope == 0 && waitingForPermission
-        dismissRequest()
-        if ending {
-            if let share = approvedDisplay?.pairedShare { stoppedShare = share }
-            else { declinedEpoch = approvedDisplay?.epoch }
-            disarm(status: .declined)
-            return
-        }
-        disarm()
-        guard let display = currentDisplay else { return }
-        guard directHost else {
-            report(.directHost)
-            explain("Use the directly distributed Annotate Live host for Mac cursor control.")
-            return
-        }
-        declinedEpoch = nil
-        // A local window-only choice must not turn into display-wide access if capture fails or focus changes.
-        stoppedShare = scope == 1 ? display.pairedShare : nil
-        start(scope, on: display)
     }
 
     private func start(_ scope: Int, on display: Display) {
@@ -291,7 +312,7 @@ final class StudioMacTrackpad: NSObject, LiveStudioMacFeature, NSMenuItemValidat
             requestSheet = nil
             requestEpoch = nil
             guard currentDisplay == display else { return }
-            if response == .alertSecondButtonReturn { toggleScope(0) }
+            if response == .alertSecondButtonReturn { perform(.start(display), scope: 0) }
             else {
                 declinedEpoch = epoch
                 report(.declined)
