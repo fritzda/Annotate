@@ -379,7 +379,6 @@ final class LiveStudioPad: ObservableObject {
         objectWillChange.send()
         edgePreference.value = edge
         layoutToolbar(at: edge)
-        feature(StudioPresentation.self)?.refresh()
     }
 
     @objc private func dragToolbar(_ gesture: UIPanGestureRecognizer) {
