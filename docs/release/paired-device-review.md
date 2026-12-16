@@ -19,6 +19,8 @@ The routing fixtures exercise a failed candidate, an interrupted switch, Stop du
 
 The signed Mac and A16 iPad retained their pairing after an in-place update. A normal share authenticated on USB, switched to Bluetooth, and returned to USB. At each checkpoint, the Mac cache had no invitation file and the status report had mode 0600.
 
+On the signed build at [7bcbb39](https://github.com/fritzda/Annotate/commit/7bcbb3935c82d03d1acdc6979d466e25861f44dd), the tester operated the PowerPoint slide arrows and Mac cursor from the paired A16 iPad. Both worked while PowerPoint was in front. The tester stayed on the iPad throughout and did not need to reopen the Mac sharing window to approve either control.
+
 ## What remains visible
 
 A nearby observer can detect the generic service on enabled discovery media and correlate it while the current instance is active. Bonjour, Bluetooth and the local network may expose operating-system identifiers independently of Annotate. A compromised or unlocked authorized endpoint can access what the user shares. The review did not independently audit the operating system or certify third-party endpoint security.
