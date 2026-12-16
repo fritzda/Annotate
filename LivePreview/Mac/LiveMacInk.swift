@@ -60,6 +60,10 @@ final class LiveMacInk {
         refresh()
     }
 
+    func setSlideInkHeld(_ held: Bool) {
+        ink.editingHeld = held
+    }
+
     func showLaser(_ dot: LiveLaserDot?) {
         let wasVisible = ink.laserDot != nil
         ink.laserDot = dot
@@ -97,6 +101,7 @@ final class LiveMacInk {
 
     final class InkView: NSView {
         var onEdit: ((EditPhase, LiveInkPoint) -> Void)?
+        var editingHeld = false { didSet { if editingHeld && !oldValue { cancelEditing() } } }
         private var lastPoint: LiveInkPoint?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) { handle(.began, event) }
@@ -107,7 +112,7 @@ final class LiveMacInk {
             lastPoint = nil
         }
         private func handle(_ phase: EditPhase, _ event: NSEvent) {
-            guard onEdit != nil, bounds.width > 0, bounds.height > 0,
+            guard !editingHeld, onEdit != nil, bounds.width > 0, bounds.height > 0,
                   phase == .began || lastPoint != nil else { return }
             let point = convert(event.locationInWindow, from: nil)
             let normalized = LiveInkPoint(x: max(0, min(1, point.x / bounds.width)),

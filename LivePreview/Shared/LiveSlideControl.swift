@@ -7,6 +7,7 @@ struct SlideStep: Codable, Equatable {
     let grant: UUID
     let sequence: UInt64
     let direction: SlideDirection
+    var inkFence: Bool?
 
     static func read(_ payload: Data) -> Self? {
         guard payload.count <= 160, let step = try? JSONDecoder().decode(Self.self, from: payload),
@@ -18,7 +19,7 @@ struct SlideStep: Codable, Equatable {
 struct SlideSession {
     private(set) var grant: UUID?
     private var epoch: UUID?
-    private var sequence: UInt64 = 0
+    private(set) var sequence: UInt64 = 0
     private var rateStart = -Double.infinity
     private var count = 0
 
@@ -104,12 +105,23 @@ struct SlideAccessReply: Codable {
     var grant: UUID?
     var paired: Bool?
     var inkQuestion: UInt64?
+    var inkFence: Bool?
 
     static func read(_ bytes: Data) -> Self? {
-        guard bytes.count <= 128, let reply = try? JSONDecoder().decode(Self.self, from: bytes),
+        guard bytes.count <= 160, let reply = try? JSONDecoder().decode(Self.self, from: bytes),
               (reply.grant != nil) == reply.status.keepsGrant,
-              reply.inkQuestion == nil || (reply.status == .ready && reply.inkQuestion != 0) else { return nil }
+              reply.inkQuestion == nil || (reply.status.keepsGrant && reply.inkQuestion != 0) else { return nil }
         return reply
+    }
+}
+
+struct SlideInkSettlement: Codable, Hashable {
+    let grant: UUID
+    let sequence: UInt64
+
+    static func read(_ bytes: Data) -> Self? {
+        guard bytes.count <= 128, let value = try? JSONDecoder().decode(Self.self, from: bytes), value.sequence > 0 else { return nil }
+        return value
     }
 }
 

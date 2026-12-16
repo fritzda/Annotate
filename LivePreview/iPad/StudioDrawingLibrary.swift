@@ -8,7 +8,7 @@ final class StudioDrawingLibrary: LiveStudioFeature {
     init(studio: LiveStudioPad) { self.studio = studio }
 
     private var active: LibraryDisplayTarget? {
-        guard let studio, studio.ready, !studio.replayingHistory, let display = studio.controller.activeDisplayID,
+        guard let studio, studio.ready, !studio.slideInkHeld, !studio.replayingHistory, let display = studio.controller.activeDisplayID,
               let epoch = studio.controller.activeDisplayEpoch else { return nil }
         return LibraryDisplayTarget(display: display, epoch: epoch)
     }

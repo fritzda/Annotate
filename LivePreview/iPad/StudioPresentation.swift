@@ -18,6 +18,10 @@ final class StudioPresentation: LiveStudioFeature {
     private var requestedEpoch: UUID?
     private var grant: UUID?
     private var sequence: UInt64 = 0
+    private var supportsInkFence = false
+    private var heldEpoch: UUID?
+    private var heldSteps = [SlideInkSettlement: ContinuousClock.Instant]()
+    private var settlementWatch: Task<Void, Never>?
     private var status: SlideAccess = .awaitingMac
     private var paired: Bool?
     private var live: Bool { studio.ready && studio.showsDesktop && studio.controller.cursorVideoStatus == nil }
@@ -126,10 +130,22 @@ final class StudioPresentation: LiveStudioFeature {
     }
 
     func receive(_ command: LiveStudioCommand) -> Bool {
+        if command.kind == "studio.slideInkSettled" {
+            guard heldEpoch == command.epoch, studio.controller.activeDisplayEpoch == command.epoch,
+                  let payload = command.payload, let receipt = SlideInkSettlement.read(payload),
+                  heldSteps.removeValue(forKey: receipt) != nil else { return true }
+            if heldSteps.isEmpty { releaseInk() }
+            else { watchSettlement(epoch: command.epoch) }
+            return true
+        }
         guard command.kind == "studio.slideStatus" else { return false }
         guard presenting, let epoch = requestedEpoch, epoch == command.epoch, epoch == studio.controller.activeDisplayEpoch,
               let bytes = command.payload, let reply = SlideAccessReply.read(bytes) else { return true }
-        if grant != reply.grant { sequence = 0 }
+        if grant != reply.grant {
+            sequence = 0
+            supportsInkFence = false
+        }
+        if reply.inkFence == true { supportsInkFence = true }
         grant = reply.grant
         status = reply.status
         inkQuestion = studio.hasSlideMarks ? reply.inkQuestion : nil
@@ -139,6 +155,7 @@ final class StudioPresentation: LiveStudioFeature {
     }
 
     func refresh() {
+        if let heldEpoch, heldEpoch != studio.controller.activeDisplayEpoch || !studio.ready { releaseInk() }
         toggle.accessibilityLabel = presenting ? "End presentation mode" : "Presentation mode"
         toggle.accessibilityValue = presenting ? "On" : "Off"
         toggle.isSelected = presenting
@@ -175,6 +192,7 @@ final class StudioPresentation: LiveStudioFeature {
     }
 
     private func resetGrant() {
+        supportsInkFence = false
         requestedEpoch = nil
         grant = nil
         inkQuestion = nil
@@ -200,10 +218,41 @@ final class StudioPresentation: LiveStudioFeature {
     }
 
     private func step(_ direction: SlideDirection) {
-        guard presenting, live,
-              requestedEpoch == studio.controller.activeDisplayEpoch, let grant, sequence < .max else { return }
+        guard presenting, live, let epoch = requestedEpoch,
+              epoch == studio.controller.activeDisplayEpoch, let grant, sequence < .max, heldSteps.count < 8 else { return }
         sequence += 1
-        let input = SlideStep(grant: grant, sequence: sequence, direction: direction)
-        if let bytes = try? JSONEncoder().encode(input) { studio.send("slideStep", payload: bytes) }
+        let input = SlideStep(grant: grant, sequence: sequence, direction: direction, inkFence: supportsInkFence ? true : nil)
+        guard let bytes = try? JSONEncoder().encode(input) else { return }
+        if supportsInkFence {
+            let wasIdle = heldSteps.isEmpty
+            heldSteps[SlideInkSettlement(grant: grant, sequence: sequence)] = .now.advanced(by: .seconds(8))
+            heldEpoch = epoch
+            if wasIdle {
+                studio.setSlideInkHeld(true)
+                watchSettlement(epoch: epoch)
+            }
+        }
+        studio.send("slideStep", payload: bytes)
+    }
+
+    private func watchSettlement(epoch: UUID) {
+        settlementWatch?.cancel()
+        guard let deadline = heldSteps.values.min() else { return }
+        settlementWatch = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, heldEpoch == epoch, !heldSteps.isEmpty else { return }
+            // Never reopen the same canvas ahead of a late reset. Request its authoritative
+            // baseline under a fresh display epoch if a connected host fails to settle a step.
+            studio.controller.recoverSlideInk(epoch: epoch)
+            releaseInk()
+        }
+    }
+
+    private func releaseInk() {
+        settlementWatch?.cancel()
+        settlementWatch = nil
+        heldSteps.removeAll()
+        heldEpoch = nil
+        studio.setSlideInkHeld(false)
     }
 }

@@ -82,6 +82,17 @@ enum MacToolbarChecks {
         view.mouseDown(with: event(.leftMouseDown))
         view.mouseUp(with: event(.leftMouseUp))
         precondition(phases == [.began, .changed, .cancelled, .began, .ended])
+        phases.removeAll()
+        view.mouseDown(with: event(.leftMouseDown))
+        view.editingHeld = true
+        view.mouseUp(with: event(.leftMouseUp))
+        view.mouseDown(with: event(.leftMouseDown))
+        view.mouseDragged(with: event(.leftMouseDragged))
+        view.editingHeld = false
+        view.mouseUp(with: event(.leftMouseUp))
+        view.mouseDown(with: event(.leftMouseDown))
+        view.mouseUp(with: event(.leftMouseUp))
+        precondition(phases == [.began, .cancelled, .began, .ended])
         view.onEdit = nil
         view.snapshot = tablet
         let ink = raster()

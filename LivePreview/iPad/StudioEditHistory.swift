@@ -70,7 +70,7 @@ final class StudioEditHistory: LiveStudioFeature {
     }
 
     func request(_ action: LiveHistoryAction) {
-        guard available, queued.count < 512 else { return }
+        guard available, !studio.slideInkHeld, queued.count < 512 else { return }
         queued.append(action)
         drain()
     }

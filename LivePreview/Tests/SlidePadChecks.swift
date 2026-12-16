@@ -5,10 +5,14 @@ import UIKit
         let canvasColumn = UIStackView()
         var activeDisplayEpoch: UUID? = UUID()
         var cursorVideoStatus: String?
+        private(set) var recoveries: [UUID] = []
+        func recoverSlideInk(epoch: UUID) { recoveries.append(epoch) }
     }
     let controller = Controller()
     var ready = true, showsDesktop = true
     var hasSlideMarks = true
+    private(set) var slideInkHeld = false
+    func setSlideInkHeld(_ held: Bool) { slideInkHeld = held }
     var tool = LiveStudioTool.pen
     var sent = [LiveStudioCommand]()
     func send(_ kind: String, flag: Bool? = nil, stroke: LiveInkStroke? = nil, payload: Data? = nil) {
@@ -18,6 +22,7 @@ import UIKit
 
 @main @MainActor enum SlidePadChecks {
     static func main() throws {
+        try checkPendingInk()
         try checkPairedRetry()
         try checkInkChoice()
         let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
@@ -50,6 +55,7 @@ import UIKit
         previous.sendActions(for: .touchUpInside)
         let steps = studio.sent.compactMap { command in command.payload.flatMap(SlideStep.read) }
         precondition(studio.tool == .marker && steps.map(\.sequence) == [1, 2] && steps.map(\.direction) == [.next, .previous])
+        precondition(!studio.slideInkHeld && steps.allSatisfy { $0.inkFence == nil })
         let paused = try JSONEncoder().encode(SlideAccessReply(status: .focusChanged, grant: nil))
         _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: paused))
         precondition(!previous.isEnabled && !next.isEnabled && guidance.text == SlideAccess.focusChanged.guidance)
@@ -79,6 +85,44 @@ import UIKit
         toggle.sendActions(for: .touchUpInside)
         precondition(arrows.superview == nil && studio.sent.last?.kind == "studio.slideLeave" && studio.tool == .marker)
         print("PASS UIKit slide toggle, tool preservation, request and step sequencing, paired retry, and grant expiry")
+    }
+
+    private static func checkPendingInk() throws {
+        let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
+        let epoch = studio.controller.activeDisplayEpoch!, grant = UUID()
+        let maximal = try JSONEncoder().encode(SlideAccessReply(status: .controlsHidden, grant: grant, paired: true,
+                                                                inkQuestion: .max, inkFence: true))
+        precondition(maximal.count <= 160 && SlideAccessReply.read(maximal)?.inkQuestion == .max)
+        slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
+        let capability = try JSONSerialization.data(withJSONObject: ["status": "ready", "grant": grant.uuidString, "inkFence": true])
+        _ = slides.receive(.init(kind: "studio.slideStatus", epoch: epoch, payload: capability))
+        let next = view("studio.nextSlide", in: studio.controller.canvasColumn) as! UIButton
+        next.sendActions(for: .touchUpInside)
+        guard studio.slideInkHeld else {
+            print("FAIL: a Pencil stroke can begin on the changed slide before its position is confirmed")
+            exit(1)
+        }
+        next.sendActions(for: .touchUpInside)
+        func settle(_ number: UInt64, grant id: UUID, epoch scope: UUID) throws {
+            let bytes = try JSONSerialization.data(withJSONObject: ["grant": id.uuidString, "sequence": number])
+            _ = slides.receive(.init(kind: "studio.slideInkSettled", epoch: scope, payload: bytes))
+        }
+        try settle(2, grant: grant, epoch: epoch) // Rejected or rate-limited while the first arrow is still pending.
+        try settle(1, grant: UUID(), epoch: epoch)
+        try settle(1, grant: grant, epoch: UUID())
+        precondition(studio.slideInkHeld)
+        slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
+        precondition(studio.slideInkHeld, "Leaving Presentation mode cannot reopen ink ahead of a queued reset")
+        try settle(1, grant: grant, epoch: epoch)
+        precondition(!studio.slideInkHeld)
+        slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
+        _ = slides.receive(.init(kind: "studio.slideStatus", epoch: epoch, payload: capability))
+        next.sendActions(for: .touchUpInside)
+        precondition(studio.slideInkHeld)
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while studio.slideInkHeld && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04)) }
+        precondition(!studio.slideInkHeld && studio.controller.recoveries == [epoch])
+        print("PASS matched navigation settlement, rejected arrow, stale grant, leaving during confirmation and lost-receipt recovery")
     }
 
     private static func checkInkChoice() throws {

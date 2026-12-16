@@ -852,6 +852,16 @@ extension LiveCanvasController {
         catch { finish(state: "failed", message: "Couldn’t switch displays", reason: "displayRequest") }
     }
 
+    func recoverSlideInk(epoch: UUID) {
+        guard selection.accepts(epoch), let previous = selection.active, let link else { return }
+        selection.suspend()
+        fenceDisplay(previous)
+        statusView.text = "Refreshing shared display…"
+        updateControls()
+        do { link.sendControl(try LiveDisplayControl.select(display: previous.id, epoch: epoch).encode()) }
+        catch { finish(state: "failed", message: "Couldn’t refresh the shared display", reason: "displayRequest") }
+    }
+
     func receiveControl(_ bytes: Data) throws {
         if let command = try LiveDisplayControl.decode(bytes) {
             switch command {

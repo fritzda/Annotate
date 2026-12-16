@@ -104,6 +104,40 @@ private enum NativeHistoryChecks {
         try controller.receiveControl(LiveDisplayControl.resetInk(epoch: epoch, requestID: UUID()).encode())
         studio.touchView.changed?(.ended, CGPoint(x: 450, y: 360), .pencil)
         precondition(studio.draft == nil && studio.vectors.isEmpty && pixels() == blank)
+        try checkPendingNavigation(studio, controller: controller, epoch: epoch, line: line)
         print("PASS native PencilKit, Mac vectors, shape lift, pending undo and pixels across successive slides")
+    }
+
+    private static func checkPendingNavigation(_ studio: LiveStudioPad, controller: LiveCanvasController,
+                                               epoch: UUID, line: LiveInkStroke) throws {
+        try controller.receiveControl(JSONEncoder().encode(LiveVideoControl(kind: .state, epoch: epoch, mode: .live)))
+        let slides = studio.feature(StudioPresentation.self)!, grant = UUID()
+        slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
+        let access = try JSONEncoder().encode(SlideAccessReply(status: .ready, grant: grant, inkFence: true))
+        try controller.receiveControl(JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: access)))
+        func findArrow(_ view: UIView) -> UIButton? {
+            if view.accessibilityIdentifier == "studio.nextSlide" { return view as? UIButton }
+            return view.subviews.lazy.compactMap(findArrow).first
+        }
+        let next = findArrow(controller.canvasColumn)!
+        studio.restoreVectors([line])
+        studio.touchView.changed?(.began, CGPoint(x: 100, y: 80), .pencil)
+        precondition(studio.draft != nil && next.isEnabled)
+        next.sendActions(for: .touchUpInside)
+        precondition(studio.draft == nil && studio.vectors == [line] && !studio.touchView.isUserInteractionEnabled)
+        studio.select(.pen)
+        precondition(studio.slideInkHeld && !studio.canvas.drawingGestureRecognizer.isEnabled)
+        // The Mac's new slide could already be visible here. A fresh Pencil contact cannot
+        // start until the reset and the matching navigation receipt arrive, in that order.
+        try controller.receiveControl(LiveDisplayControl.resetInk(epoch: epoch, requestID: UUID()).encode())
+        precondition(studio.vectors.isEmpty && !studio.canvas.drawingGestureRecognizer.isEnabled)
+        let answer = try JSONEncoder().encode(SlideInkSettlement(grant: grant, sequence: 1))
+        let receipt = try JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideInkSettled", epoch: epoch, payload: answer))
+        try controller.receiveControl(receipt)
+        precondition(!studio.slideInkHeld && studio.canvas.drawingGestureRecognizer.isEnabled)
+        studio.replaceVectors([line])
+        try controller.receiveControl(receipt)
+        precondition(studio.vectors == [line] && studio.tool == .pen)
+        print("PASS Pencil and shape input remain fenced through a delayed slide reset and reopen at the matched settlement")
     }
 }
