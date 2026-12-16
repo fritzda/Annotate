@@ -22,9 +22,9 @@ import UIKit
 
 @main @MainActor enum SlidePadChecks {
     static func main() throws {
+        try checkInkChoice()
         try checkPendingInk()
         try checkPairedRetry()
-        try checkInkChoice()
         let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
         let toggle = slides.toolbarButtons()[0], epoch = studio.controller.activeDisplayEpoch!, grant = UUID()
         func approve(_ id: UUID? = nil) throws {
@@ -142,9 +142,15 @@ import UIKit
         let count = studio.sent.count
         clear.sendActions(for: .touchUpInside)
         precondition(clear.superview?.isHidden == true && studio.sent.count == count)
+        _ = slides.receive(.init(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
+        precondition(clear.superview?.isHidden == true, "A repeated status reopened an answered question.")
         studio.hasSlideMarks = false
-        _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
+        let empty = try JSONEncoder().encode(SlideAccessReply(status: .boundary, grant: grant, inkQuestion: 3))
+        _ = slides.receive(.init(kind: "studio.slideStatus", epoch: epoch, payload: empty))
         precondition(clear.superview?.isHidden == true, "An empty canvas should not ask what to do with its marks.")
+        studio.hasSlideMarks = true
+        _ = slides.receive(.init(kind: "studio.slideStatus", epoch: epoch, payload: empty))
+        precondition(clear.superview?.isHidden == true, "A question from an empty slide could clear fresh ink.")
     }
 
     private static func checkPairedRetry() throws {

@@ -46,6 +46,8 @@ Tap the left or right arrow in the strip below the canvas to take one step. A ta
 
 Presentation mode starts each slide with a clean canvas on both devices, including when you go back. The Mac checks the slide shown on the shared display after an iPad arrow and while the show is in front. An animation on the same slide or a step that stays at the first slide keeps the marks. If the player accepts an arrow but cannot identify the displayed slide, use **Clear marks** or **Keep marks** in the iPad navigation strip. Other displays and named saves keep their drawings.
 
+With both apps updated, tapping an iPad arrow pauses drawing until the Mac has checked that step. If you advance using the Mac keyboard or another remote, let the previous marks disappear before drawing again. The player can display the new slide a fraction of a second before Annotate detects the change.
+
 Switching to another app or focusing a text field pauses the arrows. Return to the same audience window on the shared display and the arrows resume once macOS finishes switching Spaces. If PowerPoint returns to its editor, start the show again and retry on the iPad. **Stop iPad Slide Control** on the Mac or **End presentation mode** on the iPad ends the active grant. A new connection, display or playback target needs a fresh grant.
 
 Run the isolated slide control fixtures from a logged-in Mac desktop session.

@@ -14,6 +14,7 @@ final class StudioPresentation: LiveStudioFeature {
     private let retry = UIButton(type: .system)
     private let inkChoices = UIStackView()
     private var inkQuestion: UInt64?
+    private var answeredQuestion: UInt64 = 0
     private var presenting = false
     private var requestedEpoch: UUID?
     private var grant: UUID?
@@ -148,12 +149,13 @@ final class StudioPresentation: LiveStudioFeature {
               let bytes = command.payload, let reply = SlideAccessReply.read(bytes) else { return true }
         if grant != reply.grant {
             sequence = 0
+            answeredQuestion = 0
             supportsInkFence = false
         }
         if reply.inkFence == true { supportsInkFence = true }
         grant = reply.grant
         status = reply.status
-        inkQuestion = studio.hasSlideMarks ? reply.inkQuestion : nil
+        inkQuestion = reply.inkQuestion.flatMap { $0 > answeredQuestion ? $0 : nil }
         paired = reply.paired == true
         refresh()
         return true
@@ -183,6 +185,7 @@ final class StudioPresentation: LiveStudioFeature {
             studio.send("slideRequest")
         }
         let canStep = live && grant != nil && requestedEpoch == epoch
+        if canStep && !studio.hasSlideMarks { resolveInkQuestion(clear: false) }
         let showInkChoice = canStep && inkQuestion != nil && studio.hasSlideMarks
         previous.isEnabled = canStep
         next.isEnabled = canStep
@@ -201,16 +204,22 @@ final class StudioPresentation: LiveStudioFeature {
         requestedEpoch = nil
         grant = nil
         inkQuestion = nil
+        answeredQuestion = 0
         sequence = 0
         status = .awaitingMac
         paired = nil
     }
 
     private func answerInkQuestion(clear: Bool) {
-        guard presenting, live, !inkChoices.isHidden, let grant, let sequence = inkQuestion,
-              requestedEpoch == studio.controller.activeDisplayEpoch else { return }
-        inkQuestion = nil
+        guard presenting, live, !inkChoices.isHidden, requestedEpoch == studio.controller.activeDisplayEpoch else { return }
+        resolveInkQuestion(clear: clear)
         refresh()
+    }
+
+    private func resolveInkQuestion(clear: Bool) {
+        guard let grant, let sequence = inkQuestion else { return }
+        inkQuestion = nil
+        answeredQuestion = sequence
         let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
         studio.send("slideInkChoice", payload: try? JSONEncoder().encode(choice))
     }
