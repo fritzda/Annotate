@@ -89,6 +89,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastRun: UUID?
     private var documents = HostDisplaySession()
     private var macAdditions = MacInkAdditions()
+    private var heldSlideSteps = Set<SlideInkSettlement>()
+    var slideInkHeld: Bool { !heldSlideSteps.isEmpty }
     private var overlays = [UUID: LiveMacInk]()
     var annotationsVisible = true {
         didSet {
@@ -384,8 +386,23 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func setSlideInkHeld(_ held: Bool, epoch: UUID, grant: UUID, sequence: UInt64) {
+        guard activeDisplayEpoch == epoch, let link else { return }
+        let key = SlideInkSettlement(grant: grant, sequence: sequence)
+        if held {
+            if heldSlideSteps.isEmpty { activeOverlay?.setSlideInkHeld(true) }
+            heldSlideSteps.insert(key)
+        } else {
+            heldSlideSteps.remove(key)
+            if heldSlideSteps.isEmpty { activeOverlay?.setSlideInkHeld(false) }
+            // A rate-limited or stale arrow was held on its iPad before the Mac rejected it.
+            let receipt = LiveStudioCommand(kind: "studio.slideInkSettled", epoch: epoch, payload: try? JSONEncoder().encode(key))
+            if let bytes = try? JSONEncoder().encode(receipt) { link.sendControl(bytes) }
+        }
+    }
+
     func addMacStroke(_ stroke: LiveInkStroke, epoch: UUID) -> Bool {
-        guard activeDisplayEpoch == epoch, let drawing = activeDrawing, activeScreen != nil,
+        guard activeDisplayEpoch == epoch, !slideInkHeld, let drawing = activeDrawing, activeScreen != nil,
               let next = macAdditions.add(stroke, to: drawing, epoch: epoch) else { return false }
         storeMacDrawing(next)
         return true
@@ -1058,6 +1075,8 @@ final class HostWindow: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Fence the producer, consumer and peer callbacks before scheduling native stream teardown.
     private func stopMedia() {
+        heldSlideSteps.removeAll()
+        activeOverlay?.setSlideInkHeld(false)
         frozenGrantWatch?.cancel()
         frozenGrantWatch = nil
         stopVideoProducer()

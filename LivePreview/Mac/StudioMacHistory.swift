@@ -33,7 +33,7 @@ final class StudioMacHistory: NSObject, LiveStudioMacFeature {
     @objc func redo() { request(.redo) }
 
     private func request(_ action: LiveHistoryAction) {
-        guard let epoch = studio.host.activeDisplayEpoch, studio.link != nil,
+        guard !studio.host.slideInkHeld, let epoch = studio.host.activeDisplayEpoch, studio.link != nil,
               studio.host.activeHistory?.status.allows(action) == true else { return }
         if peerEpoch == epoch {
             // Both buttons go through the guest's ordered ink stream. A stroke finishing on

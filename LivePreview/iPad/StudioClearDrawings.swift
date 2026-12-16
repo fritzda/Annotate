@@ -16,7 +16,7 @@ final class StudioClearDrawings: LiveStudioFeature {
         let alert = UIAlertController(title: "Clear annotations?", message: nil, preferredStyle: .actionSheet)
         for all in [false, true] {
             alert.addAction(UIAlertAction(title: all ? "All shared displays" : "This display", style: .destructive) { [weak self] _ in
-                guard let self, studio.ready, studio.controller.activeDisplayEpoch == epoch else { return }
+                guard let self, studio.ready, !studio.slideInkHeld, studio.controller.activeDisplayEpoch == epoch else { return }
                 if let history = studio.feature(StudioEditHistory.self), history.available {
                     history.request(all ? .clearAll : .clear)
                     return

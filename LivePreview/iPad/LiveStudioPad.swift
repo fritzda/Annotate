@@ -47,6 +47,7 @@ final class LiveStudioPad: ObservableObject {
     var hasUnfinishedGesture: Bool { anchor != nil || input.hasUnfinishedGesture }
     var hasSlideMarks: Bool { !input.committed.isEmpty || !vectors.isEmpty || hasUnfinishedGesture }
     var replayingHistory: Bool { feature(StudioEditHistory.self)?.isReplaying == true }
+    private(set) var slideInkHeld = false
     var ready: Bool { controller.activeDisplayEpoch != nil && canvas.isUserInteractionEnabled }
     var currentStyle: (width: CGFloat, opacity: CGFloat) {
         style?(tool) ?? (tool == .marker ? 18 : 4, tool == .marker ? 0.45 : 1)
@@ -279,10 +280,21 @@ final class LiveStudioPad: ObservableObject {
     private func applyVisibility() {
         canvas.alpha = visible ? 1 : 0
         overlay.isHidden = !visible
-        let acceptsTouch = ready && !replayingHistory && ((!tool.isPencilKit && visible) || tool == .cursor || tool == .laser)
+        let acceptsTouch = ready && !replayingHistory && ((!slideInkHeld && !tool.isPencilKit && visible) || tool == .cursor || tool == .laser)
         if !acceptsTouch { touchView.cancelContact() }
         touchView.isUserInteractionEnabled = acceptsTouch
-        canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit && !replayingHistory
+        canvas.drawingGestureRecognizer.isEnabled = visible && tool.isPencilKit && !replayingHistory && !slideInkHeld
+    }
+
+    func setSlideInkHeld(_ held: Bool) {
+        guard held != slideInkHeld else { return }
+        slideInkHeld = held
+        applyVisibility()
+        if held {
+            cancelDraft()
+            // The ordered slide request follows any last PencilKit commit on this display.
+            input.synchronize()
+        }
     }
 
     private func applyBackdrop() {
@@ -303,7 +315,7 @@ final class LiveStudioPad: ObservableObject {
     }
 
     private func trackShape(phase: UITouch.Phase, location: CGPoint, type: UITouch.TouchType) {
-        guard phase != .cancelled, ready, visible, let shape = shapes[tool],
+        guard phase != .cancelled, ready, visible, !slideInkHeld, let shape = shapes[tool],
               type == .pencil || canvas.drawingPolicy == .anyInput else {
             cancelDraft()
             return
