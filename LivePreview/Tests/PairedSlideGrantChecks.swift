@@ -46,8 +46,8 @@ enum PairedSlideGrantChecks {
             return item
         }
         func choose(_ item: NSMenuItem) { NSApp.sendAction(item.action!, to: item.target, from: item) }
-        func step(_ grant: UUID, _ sequence: UInt64 = 1) throws {
-            let bytes = try JSONEncoder().encode(SlideStep(grant: grant, sequence: sequence, direction: .next))
+        func step(_ grant: UUID, _ sequence: UInt64 = 1, direction: SlideDirection = .next) throws {
+            let bytes = try JSONEncoder().encode(SlideStep(grant: grant, sequence: sequence, direction: direction))
             _ = slides.receive(LiveStudioCommand(kind: "studio.slideStep", epoch: epoch, payload: bytes))
         }
         func wait(_ description: String, until condition: () -> Bool) {
@@ -63,6 +63,9 @@ enum PairedSlideGrantChecks {
     }
 
     static func run() throws {
+        try clearOnSlideChange()
+        try unresolvedSlide()
+        try retirePendingObservation()
         try requestAndReturn()
         try localStopAndOptOut()
         try replaceShare()
@@ -72,6 +75,79 @@ enum PairedSlideGrantChecks {
         for reason in [Retirement.stop, .optOut, .display] { cancelOpenPicker(reason) }
         for reason in Retirement.allCases { try cancelPending(reason) }
         print("PASS paired foreground slide control, retained menu actions, Retry during local picking, picker dismissal, fresh grants on return, Stop and opt-out")
+    }
+
+    private static func clearOnSlideChange() throws {
+        let fixture = Fixture()
+        fixture.player.position = "one"
+        fixture.request()
+        let grant = fixture.ready()
+        // A build, or the first slide's Back button, can report success while the slide stays put.
+        try fixture.step(grant)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.28))
+        precondition(fixture.studio.host.clearedEpochs.isEmpty)
+        fixture.player.onStep = { direction in fixture.player.position = direction == .next ? "two" : "one" }
+        try fixture.step(grant, 2)
+        try fixture.step(grant, 3, direction: .previous)
+        fixture.wait("Both a confirmed forward and a return must start clean.") { fixture.studio.host.clearedEpochs.count == 2 }
+        precondition(fixture.studio.host.clearedEpochs == [fixture.epoch, fixture.epoch])
+        try fixture.step(grant, 3) // Replayed reliable input.
+        fixture.player.position = "three" // A keyboard jump on the Mac.
+        fixture.wait("Changing the slide directly on the Mac must also clear the active display.") { fixture.studio.host.clearedEpochs.count == 3 }
+        fixture.leave()
+        fixture.player.position = "four"
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.55))
+        precondition(fixture.studio.host.clearedEpochs.count == 3)
+        fixture.player.onStep = nil
+    }
+
+    private static func unresolvedSlide() throws {
+        let fixture = Fixture()
+        fixture.request()
+        let grant = fixture.ready()
+        func answer(grant: UUID, sequence: UInt64, clear: Bool) throws {
+            let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
+            let payload = try JSONEncoder().encode(choice)
+            let bytes = try JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideInkChoice", epoch: fixture.epoch, payload: payload))
+            _ = fixture.slides.receive(LiveStudioCommand.read(bytes, epoch: fixture.epoch)!)
+        }
+        try fixture.step(grant)
+        fixture.wait("Unknown player position should leave a decision on the iPad.") { fixture.reply?.inkQuestion == 1 }
+        try answer(grant: UUID(), sequence: 1, clear: true)
+        try answer(grant: grant, sequence: 9, clear: true)
+        precondition(fixture.reply?.inkQuestion == 1 && fixture.studio.host.clearedEpochs.isEmpty)
+        try answer(grant: grant, sequence: 1, clear: false)
+        precondition(fixture.reply?.inkQuestion == nil && fixture.studio.host.clearedEpochs.isEmpty)
+        try fixture.step(grant, 2)
+        fixture.wait("Returning on the same player should also ask if its position is unknown.") { fixture.reply?.inkQuestion == 2 }
+        try answer(grant: grant, sequence: 1, clear: true)
+        try answer(grant: grant, sequence: 2, clear: true)
+        try answer(grant: grant, sequence: 2, clear: true)
+        precondition(fixture.studio.host.clearedEpochs == [fixture.epoch], "A manual answer is valid once for one step.")
+        try fixture.step(grant, 3)
+        fixture.wait("Expected third question.") { fixture.reply?.inkQuestion == 3 }
+        fixture.player.focused = false
+        try answer(grant: grant, sequence: 3, clear: true)
+        precondition(fixture.studio.host.clearedEpochs == [fixture.epoch] && fixture.reply?.grant == nil)
+        fixture.leave()
+    }
+
+    private static func retirePendingObservation() throws {
+        let fixture = Fixture()
+        fixture.player.position = "one"
+        fixture.request()
+        let grant = fixture.ready()
+        fixture.player.suspendNextPosition = true
+        try fixture.step(grant)
+        fixture.wait("Expected a pending read of the old presentation.") { fixture.player.suspendedPosition != nil }
+        fixture.leave()
+        fixture.studio.host.activeDisplayEpoch = UUID()
+        fixture.studio.host.cursorDisplayEpoch = fixture.epoch
+        fixture.slides.displayChanged()
+        fixture.player.suspendedPosition?.resume(returning: "two")
+        fixture.player.suspendedPosition = nil
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+        precondition(fixture.studio.host.clearedEpochs.isEmpty, "A delayed sample cleared an unrelated display.")
     }
 
     private static func requestAndReturn() throws {

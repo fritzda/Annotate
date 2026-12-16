@@ -12,6 +12,8 @@ final class StudioPresentation: LiveStudioFeature {
     private let next = UIButton(type: .system)
     private let guidance = UILabel()
     private let retry = UIButton(type: .system)
+    private let inkChoices = UIStackView()
+    private var inkQuestion: UInt64?
     private var presenting = false
     private var requestedEpoch: UUID?
     private var grant: UUID?
@@ -76,6 +78,23 @@ final class StudioPresentation: LiveStudioFeature {
             target.priority = UILayoutPriority(999)
             target.isActive = true
         }
+        inkChoices.spacing = 12
+        controls.addArrangedSubview(inkChoices)
+        for (title, id, clear) in [("Clear marks", "studio.clearSlideMarks", true), ("Keep marks", "studio.keepSlideMarks", false)] {
+            let button = UIButton(type: .system)
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.numberOfLines = 0
+            button.titleLabel?.textAlignment = .center
+            button.tintColor = StudioRailStyle.mint
+            button.accessibilityIdentifier = id
+            button.accessibilityLabel = clear ? "Clear previous slide marks" : title
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.addAction(UIAction { [weak self] _ in self?.answerInkQuestion(clear: clear) }, for: .touchUpInside)
+            inkChoices.addArrangedSubview(button)
+        }
+        inkChoices.isHidden = true
     }
 
     func toolbarButtons() -> [UIButton] { [toggle] }
@@ -113,6 +132,7 @@ final class StudioPresentation: LiveStudioFeature {
         if grant != reply.grant { sequence = 0 }
         grant = reply.grant
         status = reply.status
+        inkQuestion = studio.hasSlideMarks ? reply.inkQuestion : nil
         paired = reply.paired == true
         refresh()
         return true
@@ -141,11 +161,14 @@ final class StudioPresentation: LiveStudioFeature {
             studio.send("slideRequest")
         }
         let canStep = live && grant != nil && requestedEpoch == epoch
+        let showInkChoice = canStep && inkQuestion != nil && studio.hasSlideMarks
         previous.isEnabled = canStep
         next.isEnabled = canStep
-        guidanceViewport.isHidden = canStep && status == .ready
+        inkChoices.isHidden = !showInkChoice
+        guidanceViewport.isHidden = canStep && status == .ready && !showInkChoice
         retry.isHidden = !canRetry
-        if !studio.showsDesktop { guidance.text = "Choose Live Mac Display to control slides." }
+        if showInkChoice { guidance.text = "Did the slide change?" }
+        else if !studio.showsDesktop { guidance.text = "Choose Live Mac Display to control slides." }
         else if !live { guidance.text = "Resume live video to control slides." }
         else if let paired { guidance.text = status.guidance(forPaired: paired) }
         else { guidance.text = "Requesting slide control…" }
@@ -154,9 +177,19 @@ final class StudioPresentation: LiveStudioFeature {
     private func resetGrant() {
         requestedEpoch = nil
         grant = nil
+        inkQuestion = nil
         sequence = 0
         status = .awaitingMac
         paired = nil
+    }
+
+    private func answerInkQuestion(clear: Bool) {
+        guard presenting, live, !inkChoices.isHidden, let grant, let sequence = inkQuestion,
+              requestedEpoch == studio.controller.activeDisplayEpoch else { return }
+        inkQuestion = nil
+        refresh()
+        let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
+        studio.send("slideInkChoice", payload: try? JSONEncoder().encode(choice))
     }
 
     private func retryRequest() {

@@ -103,10 +103,24 @@ struct SlideAccessReply: Codable {
     let status: SlideAccess
     var grant: UUID?
     var paired: Bool?
+    var inkQuestion: UInt64?
 
     static func read(_ bytes: Data) -> Self? {
         guard bytes.count <= 128, let reply = try? JSONDecoder().decode(Self.self, from: bytes),
-              (reply.grant != nil) == reply.status.keepsGrant else { return nil }
+              (reply.grant != nil) == reply.status.keepsGrant,
+              reply.inkQuestion == nil || (reply.status == .ready && reply.inkQuestion != 0) else { return nil }
         return reply
+    }
+}
+
+/// The answer applies only to the unobservable step for which the Mac offered a choice.
+struct SlideInkChoice: Codable {
+    let grant: UUID
+    let sequence: UInt64
+    let clear: Bool
+
+    static func read(_ bytes: Data) -> Self? {
+        guard bytes.count <= 160, let value = try? JSONDecoder().decode(Self.self, from: bytes), value.sequence > 0 else { return nil }
+        return value
     }
 }

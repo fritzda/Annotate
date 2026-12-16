@@ -45,6 +45,7 @@ final class LiveStudioPad: ObservableObject {
     var canvasOpacity: CGFloat = 1 { didSet { applyBackdrop() } }
     var canvas: PKCanvasView { surface.canvas }
     var hasUnfinishedGesture: Bool { anchor != nil || input.hasUnfinishedGesture }
+    var hasSlideMarks: Bool { !input.committed.isEmpty || !vectors.isEmpty || hasUnfinishedGesture }
     var replayingHistory: Bool { feature(StudioEditHistory.self)?.isReplaying == true }
     var ready: Bool { controller.activeDisplayEpoch != nil && canvas.isUserInteractionEnabled }
     var currentStyle: (width: CGFloat, opacity: CGFloat) {

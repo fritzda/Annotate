@@ -43,7 +43,8 @@ struct LiveStudioCommand: Codable, Sendable {
                   command.historyStatus == nil, command.historyDrawing == nil, command.requestID == nil else { return nil }
             switch command.kind {
             case "studio.slideRequest", "studio.slideLeave": guard command.payload == nil else { return nil }
-            case "studio.slideStep", "studio.slideStatus": guard let payload = command.payload, payload.count <= 160 else { return nil }
+            case "studio.slideStep", "studio.slideStatus", "studio.slideInkChoice":
+                guard let payload = command.payload, payload.count <= 160 else { return nil }
             default: return nil
             }
         }

@@ -41,6 +41,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private var arming: Task<Void, Never>?
     private var opening: Attempt?
     private var watch: Task<Void, Never>?
+    private var inkMonitor: SlideInkMonitor?
     private(set) lazy var approvalButton: NSButton = {
         let button = NSButton(title: "Allow iPad Slide Control…", target: self, action: #selector(pickSlideshow))
         button.identifier = NSUserInterfaceItemIdentifier("studio.slideApproval")
@@ -228,20 +229,26 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             guard opening == attempt else { return }
             guard valid() else { disarm(.resumeVideo); return }
             guard permitted() else { disarm(.accessibility); return }
-            arming = nil
-            opening = nil
             guard let target = captured else { disarm(.unsupported, awaitForeground: source.isPaired); return }
+            let position = requestedEpoch == scope.epoch && target.focused ? await target.slidePosition() : nil
+            guard opening == attempt else { return }
+            guard valid() else { disarm(.resumeVideo); return }
+            guard permitted() else { disarm(.accessibility); return }
             guard target.focused else {
                 disarm(.activateWindow, stage: "Focus changed immediately before granting slide control.", awaitForeground: source.isPaired); return
             }
+            arming = nil
+            opening = nil
             approval = Approval(window: target, scope: scope, paired: source.isPaired)
             session.arm(UUID(), epoch: scope.epoch)
+            startMonitoring(position: position)
             report(.ready)
             watch = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
                     guard let self else { return }
                     refreshApproval()
+                    inkMonitor?.poll()
                 }
             }
         }
@@ -261,13 +268,41 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
                   studio.host.activeDisplayEpoch == command.epoch, let approval, approval.scope.epoch == command.epoch else { return true }
             refreshApproval()
             guard session.accept(step, epoch: command.epoch, now: ProcessInfo.processInfo.systemUptime) else { return true }
-            let outcome = approval.window.step(step.direction)
-            if outcome.keepsGrant { report(outcome) }
-            else if outcome == .focusChanged { pause("Focus moved before the approved window could receive the step.") }
-            else { disarm(outcome) }
+            if let inkMonitor { inkMonitor.step(step) }
+            else { _ = deliver(step, to: approval.window) }
+        case "studio.slideInkChoice":
+            guard let payload = command.payload, let choice = SlideInkChoice.read(payload),
+                  requestedEpoch == command.epoch, session.grant == choice.grant else { return true }
+            refreshApproval()
+            if session.grant == choice.grant { inkMonitor?.resolve(choice) }
         default: return false
         }
         return true
+    }
+
+    private func deliver(_ step: SlideStep, to window: any SlideControllingWindow) -> SlideAccess {
+        let outcome = window.step(step.direction)
+        if outcome.keepsGrant { report(outcome) }
+        else if outcome == .focusChanged { pause("Focus moved before the approved window could receive the step.") }
+        else { disarm(outcome) }
+        return outcome
+    }
+
+    private func startMonitoring(position: String? = nil) {
+        guard inkMonitor == nil, let approval, let grant = session.grant, requestedEpoch == approval.scope.epoch else { return }
+        let scope = approval.scope
+        let target = approval.window
+        inkMonitor = SlideInkMonitor(window: target, position: position, isCurrent: { [weak self] in
+            guard let self else { return false }
+            return session.grant == grant && requestedEpoch == scope.epoch && liveScope == scope &&
+                studio.host.pairedSlidesAllowed != false && permitted()
+        }, deliver: { [weak self] in self?.deliver($0, to: target) ?? .focusChanged }, clear: { [weak self] in
+            self?.studio.host.clearInkForSlideChange(epoch: scope.epoch)
+        }, questionChanged: { [weak self] in
+            guard let self, session.grant == grant else { return }
+            send(status, grant: grant)
+        })
+        if position == nil { inkMonitor?.poll() }
     }
 
     private func requestAccess(epoch: UUID) {
@@ -279,7 +314,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             disarm(.awaitingMac)
         }
         guard !stoppedLocally else { disarm(.stopped); return }
-        if approval != nil { refreshApproval(respond: true); return }
+        if approval != nil { refreshApproval(respond: true); startMonitoring(); return }
         if arming != nil {
             if permitted() { report(status) } else { disarm(.accessibility) }
             return
@@ -354,6 +389,7 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
             if session.grant == nil {
                 // A queued step from before the switch cannot use this new grant or sequence space.
                 session.arm(UUID(), epoch: approval.scope.epoch)
+                startMonitoring()
                 report(.ready)
             } else if respond { report(status) }
         case .paused(let detail):
@@ -370,6 +406,8 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     private func pause(_ detail: String) {
         guard approval != nil else { return }
         let wasActive = session.grant != nil
+        inkMonitor?.stop()
+        inkMonitor = nil
         session.disarm()
         // The first release disables both arrows on focusChanged. Newer iPads can also explain resumption.
         if wasActive { send(.focusChanged, grant: nil) }
@@ -388,6 +426,8 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
         picker = nil
         watch?.cancel()
         watch = nil
+        inkMonitor?.stop()
+        inkMonitor = nil
         foregroundRetry?.cancel()
         foregroundRetry = nil
         waitingForForeground = awaitForeground ? liveScope : nil
@@ -431,7 +471,8 @@ final class StudioMacSlides: NSObject, LiveStudioMacFeature, NSMenuItemValidatio
     }
 
     private func send(_ result: SlideAccess, grant: UUID?) {
-        let reply = SlideAccessReply(status: result, grant: grant, paired: studio.host.pairedSlidesAllowed == nil ? nil : true)
+        let reply = SlideAccessReply(status: result, grant: grant, paired: studio.host.pairedSlidesAllowed == nil ? nil : true,
+                                     inkQuestion: result == .ready ? inkMonitor?.question : nil)
         studio.send("slideStatus", payload: try? JSONEncoder().encode(reply))
     }
 

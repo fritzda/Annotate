@@ -6,6 +6,8 @@ import AppKit
         var cursorDisplayEpoch: UUID?
         var pairedSlidesAllowed: Bool?
         var pairedControlShareID: UUID?
+        var clearedEpochs: [UUID] = []
+        func clearInkForSlideChange(epoch: UUID) { clearedEpochs.append(epoch) }
         func requestControlAccessibility() {}
         var activeScreen: NSScreen? { nil }
         init() { cursorDisplayEpoch = activeDisplayEpoch }
@@ -36,6 +38,19 @@ import AppKit
         var originalDocument = true
         var resumeChecks = 0
         var actions = [SlideDirection]()
+        var position: String?
+        var onStep: ((SlideDirection) -> Void)?
+        var positionReads = 0
+        var suspendNextPosition = false
+        var suspendedPosition: CheckedContinuation<String?, Never>?
+        func slidePosition() async -> String? {
+            positionReads += 1
+            if suspendNextPosition {
+                suspendNextPosition = false
+                return await withCheckedContinuation { suspendedPosition = $0 }
+            }
+            return position
+        }
         var location: SlideWindowObservation?
         var stability = SlideWindowStability()
         var now = ContinuousClock.now
@@ -55,7 +70,11 @@ import AppKit
             }
             return .ready
         }
-        func step(_ direction: SlideDirection) -> SlideAccess { actions.append(direction); return .ready }
+        func step(_ direction: SlideDirection) -> SlideAccess {
+            actions.append(direction)
+            onStep?(direction)
+            return .ready
+        }
     }
 
     static func main() throws {

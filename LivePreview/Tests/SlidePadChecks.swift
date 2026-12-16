@@ -8,6 +8,7 @@ import UIKit
     }
     let controller = Controller()
     var ready = true, showsDesktop = true
+    var hasSlideMarks = true
     var tool = LiveStudioTool.pen
     var sent = [LiveStudioCommand]()
     func send(_ kind: String, flag: Bool? = nil, stroke: LiveInkStroke? = nil, payload: Data? = nil) {
@@ -18,6 +19,7 @@ import UIKit
 @main @MainActor enum SlidePadChecks {
     static func main() throws {
         try checkPairedRetry()
+        try checkInkChoice()
         let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
         let toggle = slides.toolbarButtons()[0], epoch = studio.controller.activeDisplayEpoch!, grant = UUID()
         func approve(_ id: UUID? = nil) throws {
@@ -77,6 +79,28 @@ import UIKit
         toggle.sendActions(for: .touchUpInside)
         precondition(arrows.superview == nil && studio.sent.last?.kind == "studio.slideLeave" && studio.tool == .marker)
         print("PASS UIKit slide toggle, tool preservation, request and step sequencing, paired retry, and grant expiry")
+    }
+
+    private static func checkInkChoice() throws {
+        let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
+        slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
+        let column = studio.controller.canvasColumn, epoch = studio.controller.activeDisplayEpoch!, grant = UUID()
+        let bytes = try JSONSerialization.data(withJSONObject: ["status": "ready", "grant": grant.uuidString, "inkQuestion": 2])
+        _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
+        guard let clear = view("studio.clearSlideMarks", in: column) as? UIButton,
+              let keep = view("studio.keepSlideMarks", in: column) as? UIButton, clear.superview?.isHidden == false else {
+            preconditionFailure("An unconfirmed slide change needs Clear and Keep choices outside the canvas.")
+        }
+        keep.sendActions(for: .touchUpInside)
+        let decision = try JSONSerialization.jsonObject(with: studio.sent.last!.payload!) as! [String: Any]
+        precondition(studio.sent.last?.kind == "studio.slideInkChoice" && decision["clear"] as? Bool == false &&
+            decision["sequence"] as? Int == 2 && decision["grant"] as? String == grant.uuidString)
+        let count = studio.sent.count
+        clear.sendActions(for: .touchUpInside)
+        precondition(clear.superview?.isHidden == true && studio.sent.count == count)
+        studio.hasSlideMarks = false
+        _ = slides.receive(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: bytes))
+        precondition(clear.superview?.isHidden == true, "An empty canvas should not ask what to do with its marks.")
     }
 
     private static func checkPairedRetry() throws {
