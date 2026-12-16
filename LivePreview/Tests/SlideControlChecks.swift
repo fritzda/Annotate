@@ -139,8 +139,10 @@ enum SlideControlChecks {
         let player = GoogleSlidePage(url: URL(string: "https://docs.google.com/presentation/d/Deck/present?slide=id.launch")!)!
         let editor = GoogleSlidePage(url: URL(string: "https://docs.google.com/presentation/d/Deck/edit#slide=id.new")!)!
         func sample(_ selected: [(Int?, Int?)], page: GoogleSlidePage = player, deck: String = "Deck",
-                    role: String = "AXList", classes: [String] = ["punch-viewer-navbar-page"], expanded: Bool? = false) -> String? {
-            page.currentPosition(approvedDeck: deck, pickerRole: role, classes: classes, expanded: expanded, selections: selected)
+                    role: String = "AXList", classes: [String] = ["punch-viewer-navbar-page", "docs-material-menu-button-flat-default"], expanded: Bool? = false,
+                    currentCaption: Bool = false) -> String? {
+            page.currentPosition(approvedDeck: deck, pickerRole: role, classes: classes, expanded: expanded,
+                                 selections: selected, currentCaption: currentCaption)
         }
         // The public /present and /pub viewers exposed this closed listbox and selected option.
         for page in [1, 1, 2, 1] {
@@ -149,6 +151,16 @@ enum SlideControlChecks {
         precondition(sample([]) == nil && sample([(nil, 5)]) == nil)
         precondition(sample([(1, 5), (2, 5)]) == nil)
         precondition(sample([(2, 5)], expanded: true) == nil && sample([(2, 5)], expanded: nil) == nil)
+        let captionClass = ["goog-inline-block", "docs-material-menu-button-flat-default-caption"]
+        func caption(_ role: String = "AXStaticText", classes: [String] = captionClass, selected: Bool? = true, value: String = "2") -> Bool {
+            GoogleSlidePage.isCurrentCaption(role: role, classes: classes, selected: selected, value: value, position: 2)
+        }
+        precondition(sample([(2, 5)], expanded: nil, currentCaption: caption()) == "2", "Chrome omits AXExpanded on its real current-page caption")
+        precondition(sample([(2, 5)], expanded: true, currentCaption: caption()) == nil)
+        let open = ["punch-viewer-navbar-page", "docs-material-menu-button-flat-default", "docs-material-menu-button-flat-default-open"]
+        precondition(sample([(2, 5)], classes: open, expanded: nil, currentCaption: caption()) == nil)
+        precondition(!caption("AXMenuItem") && !caption(classes: ["goog-menuitem-highlight"]) && !caption(selected: false))
+        precondition(!caption(value: "1") && !caption(value: "Slide 2"))
         precondition(sample([(0, 5)]) == nil && sample([(6, 5)]) == nil && sample([(1, nil)]) == nil)
         precondition(sample([(1, 5)], deck: "Other") == nil && sample([(2, 5)], page: editor) == nil)
         precondition(sample([(1, 5)], role: "AXStaticText") == nil && sample([(1, 5)], classes: ["Open the slide picker"]) == nil)
