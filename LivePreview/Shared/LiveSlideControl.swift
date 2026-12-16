@@ -106,6 +106,7 @@ struct SlideAccessReply: Codable {
     var paired: Bool?
     var inkQuestion: UInt64?
     var inkFence: Bool?
+    var choiceFence: Bool?
 
     static func read(_ bytes: Data) -> Self? {
         guard bytes.count <= 160, let reply = try? JSONDecoder().decode(Self.self, from: bytes),
@@ -118,9 +119,11 @@ struct SlideAccessReply: Codable {
 struct SlideInkSettlement: Codable, Hashable {
     let grant: UUID
     let sequence: UInt64
+    /// Distinguishes a subsequent Clear decision from the arrow that raised the question.
+    var choiceID: UUID?
 
     static func read(_ bytes: Data) -> Self? {
-        guard bytes.count <= 128, let value = try? JSONDecoder().decode(Self.self, from: bytes), value.sequence > 0 else { return nil }
+        guard bytes.count <= 160, let value = try? JSONDecoder().decode(Self.self, from: bytes), value.sequence > 0 else { return nil }
         return value
     }
 }
@@ -130,6 +133,7 @@ struct SlideInkChoice: Codable {
     let grant: UUID
     let sequence: UInt64
     let clear: Bool
+    var choiceID: UUID?
 
     static func read(_ bytes: Data) -> Self? {
         guard bytes.count <= 160, let value = try? JSONDecoder().decode(Self.self, from: bytes), value.sequence > 0 else { return nil }

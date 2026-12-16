@@ -22,6 +22,7 @@ import UIKit
 
 @main @MainActor enum SlidePadChecks {
     static func main() throws {
+        try checkClearChoiceFence()
         try checkInkChoice()
         try checkPendingInk()
         try checkPairedRetry()
@@ -123,6 +124,48 @@ import UIKit
         while studio.slideInkHeld && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04)) }
         precondition(!studio.slideInkHeld && studio.controller.recoveries == [epoch])
         print("PASS matched navigation settlement, rejected arrow, stale grant, leaving during confirmation and lost-receipt recovery")
+    }
+
+    private static func checkClearChoiceFence() throws {
+        let studio = LiveStudioPad(), slides = StudioPresentation(studio: studio)
+        let epoch = studio.controller.activeDisplayEpoch!, grant = UUID()
+        let column = studio.controller.canvasColumn
+        slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
+        func status(_ fields: [String: Any]) throws {
+            var reply: [String: Any] = ["status": "ready", "grant": grant.uuidString]
+            reply.merge(fields) { _, value in value }
+            _ = slides.receive(.init(kind: "studio.slideStatus", epoch: epoch, payload: try JSONSerialization.data(withJSONObject: reply)))
+        }
+        func settle(_ sequence: Int, _ choiceID: String? = nil, grant scope: UUID = grant, epoch display: UUID = epoch) throws {
+            var reply: [String: Any] = ["grant": scope.uuidString, "sequence": sequence]
+            if let choiceID { reply["choiceID"] = choiceID }
+            _ = slides.receive(.init(kind: "studio.slideInkSettled", epoch: display, payload: try JSONSerialization.data(withJSONObject: reply)))
+        }
+        try status(["inkFence": true])
+        (view("studio.nextSlide", in: column) as! UIButton).sendActions(for: .touchUpInside)
+        try settle(1)
+        precondition(!studio.slideInkHeld)
+        try status(["inkQuestion": 1, "choiceFence": true])
+        let clear = view("studio.clearSlideMarks", in: column) as! UIButton
+        clear.sendActions(for: .touchUpInside)
+        guard studio.slideInkHeld else { print("FAIL: drawing reopened while a manual Clear was in flight"); exit(1) }
+        let data = try JSONSerialization.jsonObject(with: studio.sent.last!.payload!) as! [String: Any]
+        let choice = data["choiceID"] as! String
+        try settle(1) // A duplicate of the original arrow's receipt cannot release its later Clear decision.
+        try settle(1, UUID().uuidString)
+        try settle(1, choice, grant: UUID())
+        try settle(1, choice, epoch: UUID())
+        precondition(studio.slideInkHeld)
+        try settle(1, choice)
+        precondition(!studio.slideInkHeld)
+        try status(["inkQuestion": 2, "choiceFence": true])
+        (view("studio.keepSlideMarks", in: column) as! UIButton).sendActions(for: .touchUpInside)
+        precondition(!studio.slideInkHeld)
+        try status(["inkQuestion": 3, "choiceFence": true])
+        clear.sendActions(for: .touchUpInside)
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while studio.slideInkHeld && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04)) }
+        precondition(!studio.slideInkHeld && studio.controller.recoveries == [epoch], "A lost Clear receipt must obtain a fresh display baseline.")
     }
 
     private static func checkInkChoice() throws {

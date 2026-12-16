@@ -20,6 +20,7 @@ final class StudioPresentation: LiveStudioFeature {
     private var grant: UUID?
     private var sequence: UInt64 = 0
     private var supportsInkFence = false
+    private var supportsChoiceFence = false
     private var heldEpoch: UUID?
     private var heldSteps = [SlideInkSettlement: ContinuousClock.Instant]()
     private var settlementWatch: Task<Void, Never>?
@@ -153,6 +154,7 @@ final class StudioPresentation: LiveStudioFeature {
             supportsInkFence = false
         }
         if reply.inkFence == true { supportsInkFence = true }
+        supportsChoiceFence = reply.choiceFence == true
         grant = reply.grant
         status = reply.status
         inkQuestion = reply.inkQuestion.flatMap { $0 > answeredQuestion ? $0 : nil }
@@ -201,6 +203,7 @@ final class StudioPresentation: LiveStudioFeature {
 
     private func resetGrant() {
         supportsInkFence = false
+        supportsChoiceFence = false
         requestedEpoch = nil
         grant = nil
         inkQuestion = nil
@@ -217,11 +220,14 @@ final class StudioPresentation: LiveStudioFeature {
     }
 
     private func resolveInkQuestion(clear: Bool) {
-        guard let grant, let sequence = inkQuestion else { return }
+        guard let grant, let sequence = inkQuestion, let epoch = requestedEpoch else { return }
+        let choiceID = clear && supportsChoiceFence ? UUID() : nil
+        let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear, choiceID: choiceID)
+        guard let bytes = try? JSONEncoder().encode(choice) else { return }
         inkQuestion = nil
         answeredQuestion = sequence
-        let choice = SlideInkChoice(grant: grant, sequence: sequence, clear: clear)
-        studio.send("slideInkChoice", payload: try? JSONEncoder().encode(choice))
+        if let choiceID { holdInk(for: .init(grant: grant, sequence: sequence, choiceID: choiceID), epoch: epoch) }
+        studio.send("slideInkChoice", payload: bytes)
     }
 
     private func retryRequest() {
@@ -237,16 +243,18 @@ final class StudioPresentation: LiveStudioFeature {
         sequence += 1
         let input = SlideStep(grant: grant, sequence: sequence, direction: direction, inkFence: supportsInkFence ? true : nil)
         guard let bytes = try? JSONEncoder().encode(input) else { return }
-        if supportsInkFence {
-            let wasIdle = heldSteps.isEmpty
-            heldSteps[SlideInkSettlement(grant: grant, sequence: sequence)] = .now.advanced(by: .seconds(8))
-            heldEpoch = epoch
-            if wasIdle {
-                studio.setSlideInkHeld(true)
-                watchSettlement(epoch: epoch)
-            }
-        }
+        if supportsInkFence { holdInk(for: .init(grant: grant, sequence: sequence), epoch: epoch) }
         studio.send("slideStep", payload: bytes)
+    }
+
+    private func holdInk(for receipt: SlideInkSettlement, epoch: UUID) {
+        let wasIdle = heldSteps.isEmpty
+        heldSteps[receipt] = .now.advanced(by: .seconds(8))
+        heldEpoch = epoch
+        if wasIdle {
+            studio.setSlideInkHeld(true)
+            watchSettlement(epoch: epoch)
+        }
     }
 
     private func watchSettlement(epoch: UUID) {

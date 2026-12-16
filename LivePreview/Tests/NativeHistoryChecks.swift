@@ -115,11 +115,11 @@ private enum NativeHistoryChecks {
         slides.toolbarButtons()[0].sendActions(for: .touchUpInside)
         let access = try JSONEncoder().encode(SlideAccessReply(status: .ready, grant: grant, inkFence: true))
         try controller.receiveControl(JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: access)))
-        func findArrow(_ view: UIView) -> UIButton? {
-            if view.accessibilityIdentifier == "studio.nextSlide" { return view as? UIButton }
-            return view.subviews.lazy.compactMap(findArrow).first
+        func button(_ identifier: String, in view: UIView) -> UIButton? {
+            if view.accessibilityIdentifier == identifier { return view as? UIButton }
+            return view.subviews.lazy.compactMap { button(identifier, in: $0) }.first
         }
-        let next = findArrow(controller.canvasColumn)!
+        let next = button("studio.nextSlide", in: controller.canvasColumn)!
         studio.restoreVectors([line])
         studio.touchView.changed?(.began, CGPoint(x: 100, y: 80), .pencil)
         precondition(studio.draft != nil && next.isEnabled)
@@ -138,6 +138,18 @@ private enum NativeHistoryChecks {
         studio.replaceVectors([line])
         try controller.receiveControl(receipt)
         precondition(studio.vectors == [line] && studio.tool == .pen)
+        let question = try JSONSerialization.data(withJSONObject: ["status": "ready", "grant": grant.uuidString,
+                                                                    "inkQuestion": 1, "choiceFence": true])
+        try controller.receiveControl(JSONEncoder().encode(LiveStudioCommand(kind: "studio.slideStatus", epoch: epoch, payload: question)))
+        button("studio.clearSlideMarks", in: controller.canvasColumn)!.sendActions(for: .touchUpInside)
+        precondition(studio.slideInkHeld && !studio.canvas.drawingGestureRecognizer.isEnabled)
+        studio.select(.line)
+        studio.touchView.changed?(.began, CGPoint(x: 15, y: 25), .pencil)
+        studio.touchView.changed?(.ended, CGPoint(x: 110, y: 220), .pencil)
+        precondition(studio.vectors == [line] && studio.draft == nil, "A new shape started while Clear was on the wire.")
+        try controller.receiveControl(LiveDisplayControl.resetInk(epoch: epoch, requestID: UUID()).encode())
+        try controller.receiveControl(receipt)
+        precondition(studio.slideInkHeld && studio.vectors.isEmpty, "A repeated arrow receipt released a pending Clear.")
         print("PASS Pencil and shape input remain fenced through a delayed slide reset and reopen at the matched settlement")
     }
 }
