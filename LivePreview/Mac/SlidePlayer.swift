@@ -36,11 +36,24 @@ struct GoogleSlidePage {
         role == kAXListRole && classes.contains("punch-viewer-navbar-page")
     }
 
+    static func isCurrentCaption(role: String?, classes: [String], selected: Bool?, value: String?, position: Int?) -> Bool {
+        guard let position else { return false }
+        return role == kAXStaticTextRole && classes.contains("docs-material-menu-button-flat-default-caption")
+            && selected == true && value == String(position)
+    }
+
+    static func closedPicker(classes: [String], expanded: Bool?, currentCaption: Bool) -> Bool {
+        // Chromium's Mac AXList omits AXExpanded. Its class changes while a separate menu highlights candidate slides.
+        guard !classes.contains("docs-material-menu-button-flat-default-open") else { return false }
+        return expanded == false || expanded == nil && currentCaption && classes.contains("docs-material-menu-button-flat-default")
+    }
+
     /// The closed audience picker reports one selected option even when the launch URL never changes.
     func currentPosition(approvedDeck: String, pickerRole: String, classes: [String], expanded: Bool?,
-                         selections: [(position: Int?, count: Int?)]) -> String? {
+                         selections: [(position: Int?, count: Int?)], currentCaption: Bool) -> String? {
         guard playerRoute, deckID == approvedDeck, Self.isPagePicker(role: pickerRole, classes: classes),
-              expanded == false, selections.count == 1, let index = selections[0].position, let count = selections[0].count,
+              Self.closedPicker(classes: classes, expanded: expanded, currentCaption: currentCaption),
+              selections.count == 1, let index = selections[0].position, let count = selections[0].count,
               index > 0, index <= count else { return nil }
         return String(index)
     }
@@ -74,13 +87,20 @@ final class GoogleSlidePosition: @unchecked Sendable {
         // Prefer the list's selected children. Some providers expose selection only on the direct option.
         let selected = list[3] as? [AXUIElement]
         guard let options = selected ?? (list[4] as? [AXUIElement]), options.count == 1, ContinuousClock.now < deadline,
-              let option = attributes([kAXParentAttribute, kAXSelectedAttribute, "AXARIAPosInSet", "AXARIASetSize"], of: options[0]),
+              let option = attributes([kAXParentAttribute, kAXSelectedAttribute, "AXARIAPosInSet", "AXARIASetSize",
+                                       kAXRoleAttribute, "AXDOMClassList", kAXValueAttribute], of: options[0]),
               let parent = Self.element(option[0]), CFEqual(parent, picker),
               option[1] as? Bool != false, selected != nil || option[1] as? Bool == true,
               belongsToWeb(picker, until: deadline), ContinuousClock.now < deadline,
-              attributes([kAXExpandedAttribute], of: picker)?.first as? Bool == false else { return nil }
+              let final = attributes([kAXRoleAttribute, "AXDOMClassList", kAXExpandedAttribute], of: picker),
+              let finalRole = final[0] as? String, let finalClasses = final[1] as? [String],
+              GoogleSlidePage.isPagePicker(role: finalRole, classes: finalClasses) else { return nil }
+        let position = option[2] as? Int
+        let caption = GoogleSlidePage.isCurrentCaption(role: option[4] as? String, classes: option[5] as? [String] ?? [],
+                                                      selected: option[1] as? Bool, value: option[6] as? String, position: position)
+        guard GoogleSlidePage.closedPicker(classes: finalClasses, expanded: final[2] as? Bool, currentCaption: caption) else { return nil }
         return page.currentPosition(approvedDeck: deck, pickerRole: role, classes: classes, expanded: list[2] as? Bool,
-                                    selections: [(option[2] as? Int, option[3] as? Int)])
+                                    selections: [(position, option[3] as? Int)], currentCaption: caption)
     }
 
     private func belongsToWeb(_ picker: AXUIElement, until deadline: ContinuousClock.Instant) -> Bool {
