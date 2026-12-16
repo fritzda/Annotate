@@ -74,25 +74,25 @@ final class GoogleSlidePosition: @unchecked Sendable {
 
     private func read() -> String? {
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
-        guard let url = attributes([kAXURLAttribute], of: web)?.first,
+        guard let url = slideAttributes([kAXURLAttribute], of: web)?.first,
               let url = (url as? URL) ?? (url as? String).flatMap(URL.init(string:)),
               let page = GoogleSlidePage(url: url), page.playerRoute, page.deckID == deck else { return nil }
         if let picker, !belongsToWeb(picker, until: deadline) { self.picker = nil }
         if picker == nil { picker = findPicker(until: deadline) }
         guard let picker, ContinuousClock.now < deadline,
-              let list = attributes([kAXRoleAttribute, "AXDOMClassList", kAXExpandedAttribute, kAXSelectedChildrenAttribute,
+              let list = slideAttributes([kAXRoleAttribute, "AXDOMClassList", kAXExpandedAttribute, kAXSelectedChildrenAttribute,
                                      kAXChildrenAttribute], of: picker),
               let role = list[0] as? String, let classes = list[1] as? [String],
               GoogleSlidePage.isPagePicker(role: role, classes: classes) else { self.picker = nil; return nil }
         // Prefer the list's selected children. Some providers expose selection only on the direct option.
         let selected = list[3] as? [AXUIElement]
         guard let options = selected ?? (list[4] as? [AXUIElement]), options.count == 1, ContinuousClock.now < deadline,
-              let option = attributes([kAXParentAttribute, kAXSelectedAttribute, "AXARIAPosInSet", "AXARIASetSize",
+              let option = slideAttributes([kAXParentAttribute, kAXSelectedAttribute, "AXARIAPosInSet", "AXARIASetSize",
                                        kAXRoleAttribute, "AXDOMClassList", kAXValueAttribute], of: options[0]),
-              let parent = Self.element(option[0]), CFEqual(parent, picker),
+              let parent = slideElement(option[0]), CFEqual(parent, picker),
               option[1] as? Bool != false, selected != nil || option[1] as? Bool == true,
               belongsToWeb(picker, until: deadline), ContinuousClock.now < deadline,
-              let final = attributes([kAXRoleAttribute, "AXDOMClassList", kAXExpandedAttribute], of: picker),
+              let final = slideAttributes([kAXRoleAttribute, "AXDOMClassList", kAXExpandedAttribute], of: picker),
               let finalRole = final[0] as? String, let finalClasses = final[1] as? [String],
               GoogleSlidePage.isPagePicker(role: finalRole, classes: finalClasses) else { return nil }
         let position = option[2] as? Int
@@ -108,9 +108,9 @@ final class GoogleSlidePosition: @unchecked Sendable {
         for _ in 0..<24 {
             if CFEqual(node, web) { return true }
             guard ContinuousClock.now < deadline,
-                  let info = attributes([kAXRoleAttribute, "AXDOMClassList", kAXParentAttribute], of: node),
+                  let info = slideAttributes([kAXRoleAttribute, "AXDOMClassList", kAXParentAttribute], of: node),
                   info[0] as? String != "AXWebArea", !Self.isNotes(info[1]),
-                  let parent = Self.element(info[2]) else { return false }
+                  let parent = slideElement(info[2]) else { return false }
             node = parent
         }
         return false
@@ -121,7 +121,7 @@ final class GoogleSlidePosition: @unchecked Sendable {
         while next < queue.count, next < 200, ContinuousClock.now < deadline {
             let node = queue[next]
             next += 1
-            guard let info = attributes([kAXRoleAttribute, "AXDOMClassList", kAXChildrenAttribute], of: node),
+            guard let info = slideAttributes([kAXRoleAttribute, "AXDOMClassList", kAXChildrenAttribute], of: node),
                   let role = info[0] as? String, !Self.isNotes(info[1]) else { continue }
             if GoogleSlidePage.isPagePicker(role: role, classes: info[1] as? [String] ?? []) { return node }
             if role == "AXWebArea" && !CFEqual(node, web) { continue }
@@ -138,18 +138,59 @@ final class GoogleSlidePosition: @unchecked Sendable {
         (value as? [String])?.contains { $0.lowercased().contains("speakernotes") } == true
     }
 
-    private static func element(_ value: AnyObject) -> AXUIElement? {
-        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
+}
+
+/// Read-only AX handles. The caller samples the retained window on the serial position worker.
+struct PowerPointAudienceLayout: @unchecked Sendable {
+    private let app: AXUIElement
+    private let window: AXUIElement
+
+    init?(bundle: String?, title: String, app: AXUIElement, window: AXUIElement) {
+        guard bundle == "com.microsoft.Powerpoint", NativeSlideShow.powerPointDeck(in: title) != nil else { return nil }
+        self.app = app
+        self.window = window
     }
 
-    private func attributes(_ keys: [String], of node: AXUIElement) -> [AnyObject]? {
-        AXUIElementSetMessagingTimeout(node, 0.08)
-        var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &values) == .success,
-              let items = values as? [AnyObject], items.count == keys.count else { return nil }
-        return items
+    func ordinal(read: ([String], AXUIElement) -> [AnyObject]? = slideAttributes) -> Int32? {
+        guard let focus = read([kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute], app),
+              let focusedWindow = slideElement(focus[0]), CFEqual(focusedWindow, window), let layout = slideElement(focus[1]),
+              let kind = read([kAXRoleAttribute, kAXWindowAttribute], layout), kind[0] as? String == "AXLayoutArea",
+              let owner = slideElement(kind[1]), CFEqual(owner, window),
+              let labels = read([kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute], layout) else { return nil }
+        var result: Int32?
+        for case let label as String in labels where label.hasPrefix("Slide ") {
+            let rest = label.dropFirst(6), digits = rest.prefix { $0.isASCII && $0.isNumber }
+            let suffix = rest.dropFirst(digits.count)
+            guard digits.first != "0", let number = Int32(digits), number > 0,
+                  suffix.hasPrefix(" – "), !suffix.dropFirst(3).isEmpty, result == nil || result == number else { return nil }
+            result = number
+        }
+        return result
     }
+}
+
+private func slideElement(_ value: AnyObject) -> AXUIElement? {
+    guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+private func slideAttributes(_ keys: [String], of node: AXUIElement) -> [AnyObject]? {
+    AXUIElementSetMessagingTimeout(node, 0.08)
+    var values: CFArray?
+    let status = AXUIElementCopyMultipleAttributeValues(node, keys as CFArray, [], &values)
+    if status == .success, let items = values as? [AnyObject], items.count == keys.count { return items }
+    guard status != .cannotComplete, status != .invalidUIElement else { return nil }
+    // Some providers implement only individual reads. Keep missing attributes in their requested positions.
+    var items = [AnyObject]()
+    for key in keys {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(node, key as CFString, &value) {
+        case .success: items.append(value ?? NSNull())
+        case .attributeUnsupported, .noValue: items.append(NSNull())
+        default: return nil
+        }
+    }
+    return items
 }
 
 enum SlidePlayer {
